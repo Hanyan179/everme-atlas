@@ -1362,6 +1362,7 @@ export interface ComputedTelemetry {
   heroDelta: string | null;
   heroDeltaPositive: boolean;
   subtitle: string;
+  activeScenarioCount: number;
   timelineSeries: number[];
   baselineSeries: number[] | null;
   detourSummary: string | null;
@@ -1372,6 +1373,9 @@ export interface ComputedTelemetry {
     routes: number;
     notes: number;
   };
+  shockMetrics: FocusScenario['shockMetrics'];
+  coverageBars: FocusScenario['coverageBars'];
+  relatedNodeIds: string[];
   isolatedNodeIds: Set<string>;
   severedArcIds: Set<string>;
   reroutedArcIds: Set<string>;
@@ -1478,14 +1482,35 @@ export function getLocalizedScenarios(locale: AtlasLocale): FocusScenario[] {
 }
 
 export function computeAtlasState(
-  activeScenario: FocusScenario | null,
+  activeScenarioOrList: FocusScenario | readonly FocusScenario[] | null,
   manualIsolatedIds: ReadonlySet<string>,
   manualRestoredIds: ReadonlySet<string> = new Set(),
   locale: AtlasLocale = 'zh',
+  manualSeveredArcIds: ReadonlySet<string> = new Set(),
+  manualRestoredArcIds: ReadonlySet<string> = new Set(),
 ): ComputedTelemetry {
   const isEn = locale === 'en';
-  const scenarioTr = activeScenario && isEn ? SCENARIO_TRANSLATIONS_EN[activeScenario.id] : undefined;
   const baseTel = getBaseGlobalTelemetry(locale);
+  const scenarios: readonly FocusScenario[] = !activeScenarioOrList
+    ? []
+    : Array.isArray(activeScenarioOrList)
+      ? activeScenarioOrList
+      : [activeScenarioOrList as FocusScenario];
+  const localizedScenarios = scenarios.map((s) => localizeScenario(s, locale));
+  const primaryRaw = scenarios.length > 0 ? scenarios[scenarios.length - 1] : null;
+  const primaryLoc = localizedScenarios.length > 0 ? localizedScenarios[localizedScenarios.length - 1] : null;
+
+  const scenarioIsolatedSet = new Set<string>();
+  const highlightedArcIds = new Set<string>();
+  const focusedNodeIds = new Set<string>();
+  const reroutedArcIds = new Set<string>();
+
+  for (const sc of scenarios) {
+    for (const id of sc.isolatedNodeIds) scenarioIsolatedSet.add(id);
+    for (const id of sc.highlightedArcIds) highlightedArcIds.add(id);
+    for (const id of sc.focusedNodeIds) focusedNodeIds.add(id);
+    for (const id of sc.reroutedArcIds) reroutedArcIds.add(id);
+  }
 
   const isolatedNodeIds = new Set<string>();
   for (const id of manualIsolatedIds) {
@@ -1493,19 +1518,18 @@ export function computeAtlasState(
       isolatedNodeIds.add(id);
     }
   }
-  if (activeScenario) {
-    for (const id of activeScenario.isolatedNodeIds) {
-      if (!manualRestoredIds.has(id)) {
-        isolatedNodeIds.add(id);
-      }
+  for (const id of scenarioIsolatedSet) {
+    if (!manualRestoredIds.has(id)) {
+      isolatedNodeIds.add(id);
     }
   }
 
   const severedArcIds = new Set<string>();
-  const reroutedArcIds = new Set<string>(activeScenario?.reroutedArcIds ?? []);
-
   for (const arc of ALL_ARCS) {
-    if (isolatedNodeIds.has(arc.fromId) || isolatedNodeIds.has(arc.toId)) {
+    const autoSevered = isolatedNodeIds.has(arc.fromId) || isolatedNodeIds.has(arc.toId);
+    const manuallySevered = manualSeveredArcIds.has(arc.id);
+    const manuallyRestored = manualRestoredArcIds.has(arc.id);
+    if ((autoSevered || manuallySevered) && !manuallyRestored) {
       severedArcIds.add(arc.id);
       if (arc.bypassToId && !isolatedNodeIds.has(arc.bypassToId)) {
         reroutedArcIds.add(arc.id);
@@ -1513,48 +1537,70 @@ export function computeAtlasState(
     }
   }
 
-  const extraManualIds = [...manualIsolatedIds].filter(
-    (id) => !activeScenario?.isolatedNodeIds.includes(id),
-  );
-  const restoredScenarioIds = activeScenario
-    ? activeScenario.isolatedNodeIds.filter((id) => manualRestoredIds.has(id))
-    : [];
+  const extraManualIds = [...manualIsolatedIds].filter((id) => !scenarioIsolatedSet.has(id));
+  const restoredScenarioIds = [...scenarioIsolatedSet].filter((id) => manualRestoredIds.has(id));
 
-  let heroValue = activeScenario ? activeScenario.heroValue : baseTel.heroValue;
-  let heroUnit = scenarioTr
-    ? scenarioTr.heroUnit
-    : activeScenario
-      ? activeScenario.heroUnit
-      : baseTel.heroUnit;
-  let heroDelta = scenarioTr
-    ? scenarioTr.heroDelta
-    : activeScenario
-      ? activeScenario.heroDelta
-      : null;
-  let heroDeltaPositive = activeScenario ? activeScenario.heroDeltaPositive : true;
-  let subtitle = scenarioTr
-    ? scenarioTr.subtitle
-    : activeScenario
-      ? activeScenario.subtitle
-      : baseTel.subtitle;
+  let heroValue = primaryLoc ? primaryLoc.heroValue : baseTel.heroValue;
+  let heroUnit = primaryLoc ? primaryLoc.heroUnit : baseTel.heroUnit;
+  let heroDelta = primaryLoc ? primaryLoc.heroDelta : null;
+  let heroDeltaPositive = primaryRaw ? primaryRaw.heroDeltaPositive : true;
+  let subtitle = primaryLoc ? primaryLoc.subtitle : baseTel.subtitle;
 
-  if (extraManualIds.length > 0 && !activeScenario) {
+  if (localizedScenarios.length >= 2) {
+    heroDelta = isEn
+      ? `${localizedScenarios.length} views stacked · ${highlightedArcIds.size} corridors`
+      : `${localizedScenarios.length} 视角叠加 · ${highlightedArcIds.size} 条航路`;
+    heroDeltaPositive = isolatedNodeIds.size === 0 && manualSeveredArcIds.size === 0;
+    subtitle = localizedScenarios
+      .map((s) => s.title.split(' · ')[0])
+      .join(' + ');
+    const wordScenarios = scenarios.filter((s) => s.heroUnit === 'k字');
+    if (wordScenarios.length > 0 && primaryRaw?.heroUnit === 'k字') {
+      const avgWords =
+        wordScenarios.reduce((sum, s) => sum + (Number.parseFloat(s.heroValue) || 0), 0) /
+        wordScenarios.length;
+      const clamped = Math.min(428.6, Math.max(24, avgWords + (wordScenarios.length - 1) * 14.2));
+      heroValue = clamped.toFixed(1);
+    }
+  }
+
+  if ((extraManualIds.length > 0 || manualSeveredArcIds.size > 0) && scenarios.length === 0) {
     const isolatedWords = extraManualIds.reduce((sum, id) => {
       const node = NODE_BY_ID.get(id);
       return sum + (node ? node.wordCountK : 0);
     }, 0);
-    const remaining = Math.max(42, 428.6 - isolatedWords);
+    const routePenalty = manualSeveredArcIds.size * 4.8;
+    const remaining = Math.max(42, 428.6 - isolatedWords - routePenalty);
     heroValue = remaining.toFixed(1);
     heroUnit = isEn ? 'k words' : 'k字';
-    heroDelta = isEn ? `−${isolatedWords.toFixed(1)}k isolated` : `−${isolatedWords.toFixed(1)}k 私有隔离`;
+    if (extraManualIds.length > 0 && manualSeveredArcIds.size > 0) {
+      heroDelta = isEn
+        ? `−${isolatedWords.toFixed(1)}k · ${manualSeveredArcIds.size} routes blocked`
+        : `−${isolatedWords.toFixed(1)}k · ${manualSeveredArcIds.size} 条航路隔离`;
+      subtitle = isEn
+        ? `${extraManualIds.length} nodes & ${manualSeveredArcIds.size} routes privately isolated`
+        : `已手动隔离 ${extraManualIds.length} 处节点与 ${manualSeveredArcIds.size} 条航路`;
+    } else if (manualSeveredArcIds.size > 0) {
+      heroDelta = isEn
+        ? `−${manualSeveredArcIds.size} route${manualSeveredArcIds.size > 1 ? 's' : ''} blocked`
+        : `−${manualSeveredArcIds.size} 条航路已隔离`;
+      subtitle = isEn
+        ? `Manually blocked ${manualSeveredArcIds.size} corridor${manualSeveredArcIds.size > 1 ? 's' : ''} · ${reroutedArcIds.size} detours active`
+        : `已手动隔离 ${manualSeveredArcIds.size} 条公开航路 · ${reroutedArcIds.size} 条已自动绕行`;
+    } else {
+      heroDelta = isEn ? `−${isolatedWords.toFixed(1)}k isolated` : `−${isolatedWords.toFixed(1)}k 私有隔离`;
+      subtitle = isEn
+        ? `Manually isolated ${extraManualIds.length} nodes · ${severedArcIds.size} linked arcs downgraded`
+        : `已手动隔离 ${extraManualIds.length} 处节点 · ${severedArcIds.size} 条关联航路已降级`;
+    }
     heroDeltaPositive = false;
-    subtitle = isEn
-      ? `Manually isolated ${extraManualIds.length} nodes · ${severedArcIds.size} linked arcs downgraded`
-      : `已手动隔离 ${extraManualIds.length} 处节点 · ${severedArcIds.size} 条关联航路已降级`;
-  } else if ((extraManualIds.length > 0 || restoredScenarioIds.length > 0) && activeScenario) {
-    const numeric = Number.parseFloat(activeScenario.heroValue);
-    // Check canonical heroUnit BEFORE localized output
-    if (Number.isFinite(numeric) && activeScenario.heroUnit === 'k字') {
+  } else if (
+    (extraManualIds.length > 0 || restoredScenarioIds.length > 0 || manualSeveredArcIds.size > 0) &&
+    primaryRaw &&
+    primaryLoc
+  ) {
+    const numeric = Number.parseFloat(heroValue);
+    if (Number.isFinite(numeric) && primaryRaw.heroUnit === 'k字') {
       const extraWords = extraManualIds.reduce(
         (sum, id) => sum + (NODE_BY_ID.get(id)?.wordCountK ?? 0),
         0,
@@ -1563,27 +1609,36 @@ export function computeAtlasState(
         (sum, id) => sum + (NODE_BY_ID.get(id)?.wordCountK ?? 0),
         0,
       );
-      const netWords = Math.min(428.6, Math.max(24, numeric - extraWords + restoredWords));
+      const routePenalty = manualSeveredArcIds.size * 4.8;
+      const netWords = Math.min(428.6, Math.max(24, numeric - extraWords - routePenalty + restoredWords));
       heroValue = netWords.toFixed(1);
-      if (isolatedNodeIds.size === 0 && activeScenario.isolatedNodeIds.length > 0) {
+      if (
+        localizedScenarios.length === 1 &&
+        isolatedNodeIds.size === 0 &&
+        manualSeveredArcIds.size === 0 &&
+        scenarioIsolatedSet.size > 0
+      ) {
         heroDelta = isEn ? 'All isolated nodes restored public' : '所有隔离节点已恢复公开';
         heroDeltaPositive = true;
-      } else if (restoredWords > 0 && extraWords === 0) {
+      } else if (
+        localizedScenarios.length === 1 &&
+        restoredWords > 0 &&
+        extraWords === 0 &&
+        manualSeveredArcIds.size === 0
+      ) {
         heroDelta = isEn
           ? `${restoredScenarioIds.length} restored · ${isolatedNodeIds.size} still sealed`
           : `已恢复 ${restoredScenarioIds.length} 处 · 仍隔离 ${isolatedNodeIds.size} 处`;
         heroDeltaPositive = false;
-      } else {
-        const baseDeltaStr = scenarioTr ? scenarioTr.heroDelta : activeScenario.heroDelta;
+      } else if (localizedScenarios.length === 1) {
         heroDelta = isEn
-          ? `${baseDeltaStr} · extra −${extraWords.toFixed(1)}k`
-          : `${baseDeltaStr} · 额外 −${extraWords.toFixed(1)}k`;
+          ? `${primaryLoc.heroDelta} · extra −${(extraWords + routePenalty).toFixed(1)}k`
+          : `${primaryLoc.heroDelta} · 额外 −${(extraWords + routePenalty).toFixed(1)}k`;
         heroDeltaPositive = false;
       }
     }
   }
 
-  const baseDeltas = activeScenario?.layerDeltas ?? {};
   const extraLandscapes = extraManualIds.filter(
     (id) => NODE_BY_ID.get(id)?.kind === 'landscape',
   ).length;
@@ -1608,12 +1663,16 @@ export function computeAtlasState(
     ? PRIMARY_ARCS.filter(
         (a) =>
           (extraManualIds.includes(a.fromId) || extraManualIds.includes(a.toId)) &&
-          !(
-            activeScenario?.isolatedNodeIds.includes(a.fromId) ||
-            activeScenario?.isolatedNodeIds.includes(a.toId)
-          ),
+          !(scenarioIsolatedSet.has(a.fromId) || scenarioIsolatedSet.has(a.toId)),
       ).length
     : 0;
+
+  const manualRouteDelta = PRIMARY_ARCS.reduce((acc, a) => {
+    const autoSevered = isolatedNodeIds.has(a.fromId) || isolatedNodeIds.has(a.toId);
+    if (manualSeveredArcIds.has(a.id) && !autoSevered) return acc - 1;
+    if (manualRestoredArcIds.has(a.id) && autoSevered) return acc + 1;
+    return acc;
+  }, 0);
 
   const restoredPrimarySevered = restoredScenarioIds.length > 0
     ? PRIMARY_ARCS.filter(
@@ -1624,12 +1683,22 @@ export function computeAtlasState(
       ).length
     : 0;
 
+  const summedScenarioDeltas = scenarios.reduce(
+    (acc, sc) => ({
+      landscapes: acc.landscapes + (sc.layerDeltas.landscapes ?? 0),
+      works: acc.works + (sc.layerDeltas.works ?? 0),
+      routes: acc.routes + (sc.layerDeltas.routes ?? 0),
+      notes: acc.notes + (sc.layerDeltas.notes ?? 0),
+    }),
+    { landscapes: 0, works: 0, routes: 0, notes: 0 },
+  );
+
   const layerDeltas = {
-    landscapes: (baseDeltas.landscapes ?? 0) - extraLandscapes + restoredLandscapes,
-    works: (baseDeltas.works ?? 0) - extraWorks + restoredWorks,
-    routes: (baseDeltas.routes ?? 0) - extraPrimarySevered + restoredPrimarySevered,
+    landscapes: summedScenarioDeltas.landscapes - extraLandscapes + restoredLandscapes,
+    works: summedScenarioDeltas.works - extraWorks + restoredWorks,
+    routes: summedScenarioDeltas.routes - extraPrimarySevered + restoredPrimarySevered + manualRouteDelta,
     notes:
-      (baseDeltas.notes ?? 0) -
+      summedScenarioDeltas.notes -
       extraNotes -
       extraLandscapes * 4 -
       extraWorks * 2 +
@@ -1638,38 +1707,111 @@ export function computeAtlasState(
       restoredWorks * 2,
   };
 
-  const baseCallouts = scenarioTr ? scenarioTr.callouts : activeScenario?.callouts ?? [];
-  const callouts: SpatialCalloutSpec[] = baseCallouts
-    .filter((c) => !(c.kind === 'isolated' && manualRestoredIds.has(c.nodeId)))
-    .map((c) => ({ ...c }));
-
-  for (const id of extraManualIds) {
-    const rawNode = NODE_BY_ID.get(id);
-    if (!rawNode) continue;
-    const node = localizeNode(rawNode, locale);
-    if (!callouts.some((c) => c.nodeId === id)) {
-      callouts.push({
-        nodeId: id,
-        kind: 'isolated',
-        label: node.name,
-        subtitle: isEn ? 'Switched to private isolation' : '已切换私有隔离态',
-        badgeText: isEn ? '⊘ Private' : '⊘ 私有隔离',
-      });
+  const seenCalloutIds = new Set<string>();
+  const callouts: SpatialCalloutSpec[] = [];
+  for (const scLoc of localizedScenarios) {
+    for (const c of scLoc.callouts) {
+      if (c.kind === 'isolated' && manualRestoredIds.has(c.nodeId)) continue;
+      if (seenCalloutIds.has(c.nodeId)) continue;
+      seenCalloutIds.add(c.nodeId);
+      callouts.push({ ...c });
     }
   }
 
+  for (const id of extraManualIds) {
+    if (seenCalloutIds.has(id)) continue;
+    const rawNode = NODE_BY_ID.get(id);
+    if (!rawNode) continue;
+    const node = localizeNode(rawNode, locale);
+    seenCalloutIds.add(id);
+    callouts.push({
+      nodeId: id,
+      kind: 'isolated',
+      label: node.name,
+      subtitle: isEn ? 'Switched to private isolation' : '已切换私有隔离态',
+      badgeText: isEn ? '⊘ Private' : '⊘ 私有隔离',
+    });
+  }
+
+  const trimmedCallouts = callouts.slice(0, 5);
+
   const rawPinnedArc =
-    ARC_BY_ID.get(activeScenario?.pinnedArcId ?? BASE_GLOBAL_TELEMETRY.pinnedArcId) ??
+    ARC_BY_ID.get(primaryRaw?.pinnedArcId ?? BASE_GLOBAL_TELEMETRY.pinnedArcId) ??
     PRIMARY_ARCS[0];
   const pinnedArc = localizeArc(rawPinnedArc, locale);
 
-  const detourSummary = scenarioTr?.detourSummary
-    ?? (!isEn ? activeScenario?.detourSummary : undefined)
-    ?? (isolatedNodeIds.size > 0
+  const detourSummary = primaryLoc?.detourSummary
+    ?? (isolatedNodeIds.size > 0 || manualSeveredArcIds.size > 0
       ? isEn
         ? `Rerouted via ${reroutedArcIds.size} open corridors`
         : `已自动绕行 ${reroutedArcIds.size} 条公开走廊`
       : null);
+
+  let timelineSeries = BASE_TIMELINE_SERIES;
+  if (scenarios.length === 1) {
+    timelineSeries = scenarios[0].timelineSeries;
+  } else if (scenarios.length >= 2) {
+    timelineSeries = BASE_TIMELINE_SERIES.map((_, idx) => {
+      const avg =
+        scenarios.reduce((sum, sc) => sum + (sc.timelineSeries[idx] ?? 50), 0) / scenarios.length;
+      return Math.round(avg);
+    });
+  }
+
+  const baselineSeries =
+    scenarios.find((s) => s.baselineSeries)?.baselineSeries ??
+    (isolatedNodeIds.size > 0 || manualSeveredArcIds.size > 0 ? BASE_TIMELINE_SERIES : null);
+
+  let shockMetrics: FocusScenario['shockMetrics'] = [];
+  if (localizedScenarios.length === 1) {
+    shockMetrics = localizedScenarios[0].shockMetrics;
+  } else if (localizedScenarios.length >= 2) {
+    const first = localizedScenarios[0].shockMetrics[0];
+    const second = localizedScenarios[localizedScenarios.length - 1].shockMetrics[1]
+      ?? localizedScenarios[localizedScenarios.length - 1].shockMetrics[0];
+    const stackedThird = isolatedNodeIds.size > 0
+      ? {
+          label: isEn ? 'Sealed / detours' : '隔离与绕行',
+          value: `${isolatedNodeIds.size} / ${reroutedArcIds.size}`,
+          tone: 'coral' as const,
+        }
+      : {
+          label: isEn ? 'Active links' : '激活通道',
+          value: `${highlightedArcIds.size}`,
+          tone: 'coral' as const,
+        };
+    shockMetrics = [first, second, stackedThird].filter(Boolean);
+  }
+
+  let coverageBars: FocusScenario['coverageBars'] = [];
+  if (localizedScenarios.length === 1) {
+    coverageBars = localizedScenarios[0].coverageBars;
+  } else if (localizedScenarios.length >= 2) {
+    const mergedBars: FocusScenario['coverageBars'] = [];
+    const seenLabels = new Set<string>();
+    for (let i = localizedScenarios.length - 1; i >= 0; i--) {
+      for (const bar of localizedScenarios[i].coverageBars) {
+        if (!seenLabels.has(bar.label)) {
+          seenLabels.add(bar.label);
+          mergedBars.push(bar);
+        }
+        if (mergedBars.length >= 3) break;
+      }
+      if (mergedBars.length >= 3) break;
+    }
+    coverageBars = mergedBars;
+  }
+
+  const relatedSet = new Set<string>();
+  for (let i = scenarios.length - 1; i >= 0; i--) {
+    for (const id of scenarios[i].relatedNodeIds) {
+      relatedSet.add(id);
+    }
+  }
+  for (const id of isolatedNodeIds) {
+    relatedSet.add(id);
+  }
+  const relatedNodeIds = [...relatedSet].slice(0, 5);
 
   return {
     heroValue,
@@ -1677,16 +1819,20 @@ export function computeAtlasState(
     heroDelta,
     heroDeltaPositive,
     subtitle,
-    timelineSeries: activeScenario?.timelineSeries ?? BASE_TIMELINE_SERIES,
-    baselineSeries: activeScenario?.baselineSeries ?? (manualIsolatedIds.size > 0 ? BASE_TIMELINE_SERIES : null),
+    activeScenarioCount: scenarios.length,
+    timelineSeries,
+    baselineSeries,
     detourSummary,
     pinnedArc,
     layerDeltas,
+    shockMetrics,
+    coverageBars,
+    relatedNodeIds,
     isolatedNodeIds,
     severedArcIds,
     reroutedArcIds,
-    highlightedArcIds: new Set<string>(activeScenario?.highlightedArcIds ?? []),
-    focusedNodeIds: new Set<string>(activeScenario?.focusedNodeIds ?? []),
-    callouts,
+    highlightedArcIds,
+    focusedNodeIds,
+    callouts: trimmedCallouts,
   };
 }

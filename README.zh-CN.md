@@ -8,15 +8,16 @@
 
 ## 核心特性
 
-- **3D 黑曜石地球与 Fresnel 大气光晕**（[EvermeGlobeEngine.ts](src/globe/EvermeGlobeEngine.ts)）
-  - 基于屏幕空间导数 `fwidth` 的矢量海岸线、内陆湖泊与河网纤丝（不含任何政治国界线），配合海岸微光粒与深空星海。
-  - 46 个航海节点图 + Dijkstra + 球面 Catmull-Rom 样条路由的多股立体灵感航路（[oceanCorridors.ts](src/globe/oceanCorridors.ts)）。
-  - 切换场景或私有隔离状态时，3D 航线按路径进度播送光峰传播波。
-- **WebGL2 折射冲击波与触感光学玻璃**（[opticalGlassManager.ts](src/glass/opticalGlassManager.ts)、[OpticalGlassSurface.tsx](src/components/OpticalGlassSurface.tsx)）
-  - 保持点击按钮 DOM 几何 0 偏移，以光学波纹代替传统廉价缩放回弹。
-  - 支持按下局部接触焦散点亮、全卡片径向折射模糊扫波、S 形涡流焦散边缘光环，以及跨 HUD 控件的协同共振脉冲。
-- **错峰弹簧运动模糊滚轮**（[RollingOdometer.tsx](src/components/RollingOdometer.tsx)）
-  - 逐位错峰 `55ms` 启动弹簧物理滚轮，运动过程中叠加深度缩放与速度动态模糊，到位后瞬间切回无滤镜锐利态。
+- **3D 黑曜石地球、日食星冕光晕与彗星闪耀头粒子**（[EvermeGlobeEngine.ts](src/globe/EvermeGlobeEngine.ts)）
+  - 90% 视口完整地球构图与 12 点钟方向高能三层日食大气辉光、屏幕空间 `fwidth` 矢量海岸线/内陆湖/河网纤丝、约 920 个海岸微光粒与深空星海（不含任何政治国界线）。
+  - 46 个航海节点图 + Dijkstra + 球面 Catmull-Rom 样条路由的五股立体灵感航路（[oceanCorridors.ts](src/globe/oceanCorridors.ts)），搭配 GPU 加色彗星闪耀星芒头粒子。
+  - 支持直接点击 3D 坐标点与大洋航路弹出双态检视卡片（切换私有隔离与自动绕行），点击地球表面激发 3D 声呐脉冲扩散环，Hover 浮标通过 DOM 引擎零重绘 60fps 跟随。
+- **60fps 液态光学玻璃冲击波 HUD**（[opticalGlassManager.ts](src/glass/opticalGlassManager.ts)、[OpticalGlassSurface.tsx](src/components/OpticalGlassSurface.tsx)）
+  - 基于 `ResizeObserver` 缓存矩形与休眠/唤醒按需渲染循环，零逐帧模糊重分配，实现全卡片径向折射波、S 形焦散边缘光环与跨 HUD 协同脉冲。
+- **零重绘弹簧数字滚轮与实时时间轴推演**（[RollingOdometer.tsx](src/components/RollingOdometer.tsx)）
+  - 基于 DOM 直接变换的逐位错峰弹簧滚轮（`42ms` 级联），空闲时随 2022–2026 折线图光头自动推进同步滚动；支持 Hover 检视与点击/拖拽钉住任意月份。
+- **图层独显过滤与多视角叠加分支树**
+  - 右下角 2×2 拓扑指标支持一键独显过滤与再次点击恢复；叙事视角支持多场景自由叠加，左侧 SVG 树状连线自动照亮所有激活项的弯曲分支。
 - **4 套实时主题色调**（[accentTheme.ts](src/theme/accentTheme.ts)）
   - 顶部一键切换 **珊瑚赤（Coral）**、**深海蓝（Azure）**、**极光青（Aurora）**、**琥珀金（Amber）**，3D 大气边缘辉光、航路彗尾、微光折线图与玻璃冲击波同步丝滑渐变（支持 URL 参数 `?theme=azure`）。
 - **完整中英文双语体验**（[locale.ts](src/i18n/locale.ts)、[evermeAtlasDataEn.ts](src/data/evermeAtlasDataEn.ts)）

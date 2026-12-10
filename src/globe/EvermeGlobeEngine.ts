@@ -31,7 +31,9 @@ export interface EngineVisualState {
   severedArcIds: ReadonlySet<string>;
   reroutedArcIds: ReadonlySet<string>;
   selectedNodeId: string | null;
+  selectedArcId: string | null;
   hoveredNodeId: string | null;
+  hoveredArcId: string | null;
   hasActiveFocus: boolean;
   focusCenter: { lat: number; lon: number } | null;
   pulseBoost: number;
@@ -40,6 +42,8 @@ export interface EngineVisualState {
 export interface GlobeCallbacks {
   onHoverNode?: (node: AtlasNode | null, screenPos: { x: number; y: number } | null) => void;
   onSelectNode?: (node: AtlasNode | null) => void;
+  onHoverArc?: (arc: AtlasArc | null, screenPos: { x: number; y: number } | null) => void;
+  onSelectArc?: (arc: AtlasArc | null) => void;
   onVectorEarthReady?: (data: VectorEarthData) => void;
   onCameraInteract?: () => void;
 }
@@ -55,9 +59,9 @@ export function latLonToVec3(latDeg: number, lonDeg: number, radius = 1): THREE.
   );
 }
 
-const DEFAULT_CAM_LAT = 20;
-const DEFAULT_CAM_LON = 114;
-const DEFAULT_CAM_DISTANCE = 2.04;
+const DEFAULT_CAM_LAT = 22;
+const DEFAULT_CAM_LON = 112;
+const DEFAULT_CAM_DISTANCE = 3.42;
 
 const EARTH_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
@@ -95,17 +99,19 @@ const EARTH_FRAGMENT_SHADER = /* glsl */ `
 
     float keyLight = clamp(dot(N, normalize(uKeyLightDir)) * 0.4 + 0.6, 0.0, 1.0);
 
-    // Pure obsidian ocean (#090a0d) & flat matte basalt landmasses (#181b22)
-    vec3 oceanCol = vec3(0.032, 0.036, 0.046) * (0.94 + 0.08 * keyLight);
-    vec3 landCol = vec3(0.094, 0.105, 0.132) * (0.90 + 0.14 * keyLight);
+    // Pure obsidian ocean & flat matte basalt landmasses
+    vec3 oceanCol = vec3(0.030, 0.034, 0.044) * (0.94 + 0.08 * keyLight);
+    vec3 landCol = vec3(0.092, 0.103, 0.130) * (0.90 + 0.14 * keyLight);
 
     vec3 col = mix(oceanCol, landCol, landFill);
 
-    // Whisper-soft Fresnel upper-horizon warmth
-    float fresnel = pow(1.0 - ndotv, 4.8);
-    float upperBias = smoothstep(-0.25, 0.85, N.y);
+    // Solar-eclipse backlit horizon scattering biased to upper northern limb
+    float fresnel = pow(1.0 - ndotv, 3.6);
+    float upperBias = smoothstep(-0.20, 0.88, N.y);
+    float solarPeak = pow(clamp(N.y, 0.0, 1.0), 3.4) * pow(1.0 - ndotv, 2.2);
     vec3 rimCol = mix(uRimOuter, uRimInner, upperBias);
-    col += rimCol * fresnel * (0.14 + 0.18 * upperBias);
+    col += rimCol * fresnel * (0.16 + 0.34 * upperBias);
+    col += mix(uRimInner, vec3(1.0, 0.96, 0.88), 0.72) * solarPeak * 0.42;
 
     gl_FragColor = vec4(col, 1.0);
   }
@@ -133,15 +139,40 @@ const ATMOSPHERE_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
-    // r=1.06 BackSide shell around r=1.00 Earth -> grazing angle ~0.332
-    float rimAngle = clamp(dot(-N, V), 0.0, 1.0);
-    float glow = smoothstep(0.03, 0.331, rimAngle);
-    glow = pow(glow, 3.2);
+    // r=1.075 BackSide shell around r=1.00 Earth -> grazing horizon cos(asin(1/1.075)) = 0.3674
+    float limbDist = clamp(dot(-N, V), 0.0, 1.0);
+    float edgeCore = smoothstep(0.02, 0.367, limbDist);
+    float razorRing = pow(edgeCore, 4.0);
 
-    float upperFade = smoothstep(-0.25, 0.88, N.y);
-    vec3 col = mix(uOuterColor, uInnerColor, glow);
+    float upperFade = smoothstep(-0.35, 0.85, N.y);
+    float solarCrown = pow(clamp(N.y, 0.0, 1.0), 3.8) * pow(edgeCore, 2.2);
+    vec3 solarWhite = mix(uInnerColor, vec3(1.0, 0.97, 0.90), 0.82);
 
-    float intensity = glow * (0.04 + 0.18 * upperFade);
+    vec3 col = mix(uOuterColor, uInnerColor, razorRing);
+    col = mix(col, solarWhite, clamp(solarCrown * 1.15, 0.0, 1.0));
+
+    float intensity = razorRing * (0.06 + 0.32 * upperFade) + solarCrown * 0.48;
+    gl_FragColor = vec4(col * intensity, intensity);
+  }
+`;
+
+const OUTER_CORONA_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uInnerColor;
+  uniform vec3 uOuterColor;
+
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    // r=1.24 BackSide wide atmospheric bloom
+    float limbDist = clamp(dot(-N, V), 0.0, 1.0);
+    float wideBloom = pow(smoothstep(0.02, 0.59, limbDist), 2.8);
+    float crownBias = pow(clamp(N.y * 0.85 + 0.25, 0.0, 1.0), 2.8);
+
+    vec3 col = mix(uOuterColor, uInnerColor, wideBloom * 0.65);
+    float intensity = wideBloom * crownBias * 0.28;
     gl_FragColor = vec4(col * intensity, intensity);
   }
 `;
@@ -176,7 +207,7 @@ const STARFIELD_FRAGMENT_SHADER = /* glsl */ `
     float d = length(c);
     if (d > 0.5) discard;
     float radial = pow(1.0 - d * 2.0, 2.5);
-    gl_FragColor = vec4(vColor, radial * vAlpha * 0.52);
+    gl_FragColor = vec4(vColor, radial * vAlpha * 0.54);
   }
 `;
 
@@ -198,7 +229,7 @@ const COASTAL_SPARKS_VERTEX_SHADER = /* glsl */ `
     vTwinkle = 0.72 + 0.28 * sin(uTime * 1.4 + aPhase);
 
     vec4 mvPosition = viewMatrix * wp;
-    gl_PointSize = clamp(aSize * uPixelRatio * (1.9 / max(1.0, -mvPosition.z)), 1.5, 6.5);
+    gl_PointSize = clamp(aSize * uPixelRatio * (2.5 / max(1.0, -mvPosition.z)), 1.2, 5.2);
     gl_Position = projectionMatrix * mvPosition;
   }
 `;
@@ -216,10 +247,10 @@ const COASTAL_SPARKS_FRAGMENT_SHADER = /* glsl */ `
     float d = length(uv) * 2.0;
     if (d > 1.0) discard;
 
-    float core = exp(-d * d * 16.0);
-    float halo = exp(-d * d * 4.5) * 0.42;
+    float core = exp(-d * d * 18.0);
+    float halo = exp(-d * d * 4.8) * 0.44;
     vec3 col = mix(uSparkGlow, uSparkCore, core);
-    float alpha = (core + halo) * vFacing * vTwinkle * 0.72;
+    float alpha = (core + halo) * vFacing * vTwinkle * 0.78;
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -284,40 +315,40 @@ const ARCS_FRAGMENT_SHADER = /* glsl */ `
     if (st > 2.5 && st < 3.5) {
       float shimmer = 0.78 + 0.22 * sin(vProgress * 18.0 - uTime * 1.1);
       vec3 silver = vec3(0.68, 0.73, 0.81);
-      return vec4(silver, 0.34 * shimmer * layerAlpha);
+      return vec4(silver, 0.36 * shimmer * layerAlpha);
     }
 
-    // Dimmed background corridors during focus/hover
+    // Dimmed background corridors during focus/hover/solo
     if (st > 1.5 && st < 2.5) {
-      float baseAlpha = (vLayer < 0.5 ? 0.08 : 0.03) * layerAlpha;
+      float baseAlpha = (vLayer < 0.5 ? 0.075 : 0.025) * layerAlpha;
       return vec4(uDimColor, baseAlpha);
     }
 
     float isFocused = (st > 0.5 && st < 1.5) ? 1.0 : 0.0;
     float isRerouted = (st > 3.5) ? 1.0 : 0.0;
 
-    float speedMult = (1.0 + isFocused * 0.5 + isRerouted * 0.65) * uPulseBoost;
+    float speedMult = (1.0 + isFocused * 0.45 + isRerouted * 0.60) * uPulseBoost;
     float pulseHead = fract(uTime * vSpeed * speedMult + vPhase);
     float distBehind = fract(pulseHead - vProgress);
 
-    float tailLen = mix(0.20, 0.30, max(isFocused, isRerouted));
+    float tailLen = mix(0.22, 0.32, max(isFocused, isRerouted));
     float comet = distBehind < tailLen ? pow(1.0 - distBehind / tailLen, 3.0) : 0.0;
-    float headSpark = pow(comet, 3.6);
+    float headSpark = pow(comet, 3.8);
 
     vec3 baseThread = vLayer < 0.5 ? uBasePrimary : uBaseFeeder;
     if (isFocused > 0.5) baseThread = uFocusColor;
     if (isRerouted > 0.5) baseThread = uRerouteColor;
 
-    vec3 tailColor = mix(uTailStart, uTailEnd, comet * 0.6);
-    vec3 headColor = vec3(0.98, 0.99, 1.0);
+    vec3 tailColor = mix(uTailStart, uTailEnd, comet * 0.65);
+    vec3 headColor = vec3(0.99, 0.99, 1.0);
     vec3 pulseColor = mix(tailColor, headColor, headSpark);
     vec3 finalCol = mix(baseThread, pulseColor, clamp(comet * 1.25, 0.0, 1.0));
 
-    float baseAlpha = vLayer < 0.5 ? 0.28 : 0.12;
+    float baseAlpha = vLayer < 0.5 ? 0.22 : 0.09;
     if (isFocused > 0.5) baseAlpha = 0.62;
-    if (isRerouted > 0.5) baseAlpha = 0.78;
+    if (isRerouted > 0.5) baseAlpha = 0.76;
 
-    float alpha = clamp(baseAlpha + comet * 0.78, 0.0, 1.0) * layerAlpha;
+    float alpha = clamp(baseAlpha + comet * 0.72, 0.0, 1.0) * layerAlpha;
     return vec4(finalCol, alpha);
   }
 
@@ -328,21 +359,86 @@ const ARCS_FRAGMENT_SHADER = /* glsl */ `
     vec4 nextCol = evalArcVisual(vState, layerAlpha);
     float transAge = uTime - vTransStart;
 
-    if (transAge >= 0.0 && transAge < 0.92 && abs(vState - vPrevState) > 0.1) {
+    if (transAge >= 0.0 && transAge < 0.78 && abs(vState - vPrevState) > 0.1) {
       vec4 prevCol = evalArcVisual(vPrevState, layerAlpha);
-      float prog = clamp(transAge / 0.88, 0.0, 1.0);
+      float prog = clamp(transAge / 0.72, 0.0, 1.0);
       float wavePos = prog * 1.32 - 0.14;
       float blend = 1.0 - smoothstep(wavePos - 0.14, wavePos + 0.08, vProgress);
-      float crest = exp(-pow((vProgress - wavePos) / 0.075, 2.0)) * (1.0 - prog) * 0.95;
+      float crest = exp(-pow((vProgress - wavePos) / 0.07, 2.0)) * (1.0 - prog) * 0.92;
       vec4 mixed = mix(prevCol, nextCol, blend);
       vec3 crestCol = (vState > 2.5 && vState < 3.5) ? vec3(0.95, 0.97, 1.0) : uWaveCrestColor;
       mixed.rgb = mix(mixed.rgb, crestCol, clamp(crest, 0.0, 1.0));
-      mixed.a = clamp(mixed.a + crest * 0.46 * layerAlpha, 0.0, 1.0);
+      mixed.a = clamp(mixed.a + crest * 0.44 * layerAlpha, 0.0, 1.0);
       gl_FragColor = mixed;
       return;
     }
 
     gl_FragColor = nextCol;
+  }
+`;
+
+const COMET_HEAD_VERTEX_SHADER = /* glsl */ `
+  attribute float aState;
+  attribute float aLayer;
+  attribute float aSeed;
+
+  uniform float uPixelRatio;
+  uniform float uPrimaryOpacity;
+  uniform float uFeederOpacity;
+
+  varying float vState;
+  varying float vLayerAlpha;
+  varying float vFacing;
+
+  void main() {
+    vState = aState;
+    vLayerAlpha = aLayer < 0.5 ? uPrimaryOpacity : uFeederOpacity;
+
+    vec3 worldNormal = normalize(mat3(modelMatrix) * position);
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vec3 viewDir = normalize(cameraPosition - wp.xyz);
+    vFacing = smoothstep(-0.02, 0.16, dot(worldNormal, viewDir));
+
+    float mult = 1.0;
+    if (aState > 0.5 && aState < 1.5) mult = 1.38;
+    else if (aState > 1.5 && aState < 2.5) mult = 0.52;
+    else if (aState > 3.5) mult = 1.48;
+    if (aLayer > 0.5) mult *= 0.72;
+
+    vec4 mvPosition = viewMatrix * wp;
+    float pSize = (13.0 + aSeed * 5.0) * mult * uPixelRatio * (3.1 / max(1.0, -mvPosition.z));
+    gl_PointSize = (vLayerAlpha > 0.02 && vFacing > 0.01) ? clamp(pSize, 4.0, 28.0) : 0.0;
+    gl_Position = projectionMatrix * mvPosition;
+  }
+`;
+
+const COMET_HEAD_FRAGMENT_SHADER = /* glsl */ `
+  uniform vec3 uTailEnd;
+  uniform vec3 uWaveCrestColor;
+
+  varying float vState;
+  varying float vLayerAlpha;
+  varying float vFacing;
+
+  void main() {
+    if (vLayerAlpha < 0.02 || vFacing < 0.01) discard;
+    if (vState > 2.5 && vState < 3.5) discard; // isolated corridor
+
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    float d = length(uv) * 2.0;
+    if (d > 1.0) discard;
+
+    // Hot pinpoint star + subtle horizontal anamorphic glint + soft bloom halo
+    float core = exp(-d * d * 32.0);
+    float bloom = exp(-d * d * 5.8) * 0.55;
+    float flareH = exp(-abs(uv.y) * 22.0 - abs(uv.x) * 5.5) * 0.42;
+
+    float dimFactor = (vState > 1.5 && vState < 2.5) ? 0.22 : 1.0;
+    vec3 col = mix(uTailEnd, vec3(1.0, 0.99, 0.96), clamp(core * 1.15, 0.0, 1.0));
+    col = mix(col, uWaveCrestColor, flareH * 0.5);
+
+    float alpha = clamp((core + bloom + flareH) * vLayerAlpha * vFacing * dimFactor, 0.0, 1.0);
+    gl_FragColor = vec4(col, alpha);
   }
 `;
 
@@ -386,12 +482,12 @@ const NODES_VERTEX_SHADER = /* glsl */ `
 
     float stateScale = 1.0;
     if (aState > 0.5 && aState < 1.5) stateScale = 1.25;
-    else if (aState > 1.5 && aState < 2.5) stateScale = 0.75;
+    else if (aState > 1.5 && aState < 2.5) stateScale = 0.72;
     else if (aState > 2.5 && aState < 3.5) stateScale = 1.18;
     else if (aState > 3.5) stateScale = 1.75;
 
     vec4 mvPosition = viewMatrix * wp;
-    float perspectiveSize = aSize * stateScale * pulse * uPixelRatio * (1.9 / max(1.0, -mvPosition.z));
+    float perspectiveSize = aSize * stateScale * pulse * uPixelRatio * (2.6 / max(1.0, -mvPosition.z));
     gl_PointSize = layerAlpha > 0.01 ? clamp(perspectiveSize, 2.0, 24.0) : 0.0;
     gl_Position = projectionMatrix * mvPosition;
   }
@@ -415,7 +511,6 @@ const NODES_FRAGMENT_SHADER = /* glsl */ `
     float d = length(uv) * 2.0;
     if (d > 1.0) discard;
 
-    // Crisp pinpoint light core + gentle tight halo (no cartoon resting bullseye circles)
     float core = exp(-d * d * 24.0);
     float halo = exp(-d * d * 6.0) * 0.44;
 
@@ -443,10 +538,51 @@ const NODES_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+const SURFACE_PULSE_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const SURFACE_PULSE_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uProgress;
+  uniform vec3 uColor;
+  varying vec2 vUv;
+
+  void main() {
+    if (uProgress <= 0.0 || uProgress >= 1.0) discard;
+    vec2 p = (vUv - 0.5) * 2.0;
+    float r = length(p);
+    if (r > 1.0) discard;
+
+    float ringR = 0.14 + uProgress * 0.76;
+    float ring = exp(-pow((r - ringR) / 0.065, 2.0));
+    float innerFade = exp(-pow((r - ringR * 0.65) / 0.12, 2.0)) * 0.35;
+    float fade = pow(1.0 - uProgress, 1.55);
+    float alpha = (ring + innerFade) * fade;
+    gl_FragColor = vec4(uColor * alpha, alpha);
+  }
+`;
+
 interface ArcVertexSpan {
   arc: AtlasArc;
   startVert: number;
   vertCount: number;
+}
+
+interface CometTrack {
+  arc: AtlasArc;
+  points: THREE.Vector3[];
+  speed: number;
+  phase: number;
+  layer: number;
+}
+
+interface ArcPickPolyline {
+  arc: AtlasArc;
+  samples: THREE.Vector3[];
 }
 
 export class EvermeGlobeEngine {
@@ -459,19 +595,41 @@ export class EvermeGlobeEngine {
   private lastFrameMs = performance.now();
   private currentShaderTime = 0;
 
+  private viewportW = 1440;
+  private viewportH = 900;
+  private resizeObserver: ResizeObserver | null = null;
+
   private earthMaterial!: THREE.ShaderMaterial;
   private atmosMaterial!: THREE.ShaderMaterial;
+  private outerCoronaMaterial!: THREE.ShaderMaterial;
+
   private arcsGeometry!: THREE.BufferGeometry;
   private arcsMaterial!: THREE.ShaderMaterial;
   private arcsAttrState!: THREE.BufferAttribute;
   private arcsAttrPrevState!: THREE.BufferAttribute;
   private arcsAttrTransStart!: THREE.BufferAttribute;
   private arcSpans: ArcVertexSpan[] = [];
+  private arcPickPolylines: ArcPickPolyline[] = [];
+
+  private cometTracks: CometTrack[] = [];
+  private cometGeometry!: THREE.BufferGeometry;
+  private cometMaterial!: THREE.ShaderMaterial;
+  private cometAttrPos!: THREE.BufferAttribute;
+  private cometAttrState!: THREE.BufferAttribute;
+  private arcStateMap = new Map<string, number>();
 
   private nodesGeometry!: THREE.BufferGeometry;
   private nodesMaterial!: THREE.ShaderMaterial;
   private nodesAttrState!: THREE.BufferAttribute;
+  private nodeWorldPositions = new Float32Array(ALL_NODES.length * 3);
+
   private coastalSparksMaterial: THREE.ShaderMaterial | null = null;
+
+  private pulseMesh!: THREE.Mesh;
+  private pulseMaterial!: THREE.ShaderMaterial;
+  private pulseStartMs = -99999;
+  private pulseDurationMs = 680;
+  private pulseIsSilver = false;
 
   private rafId: number | null = null;
   private destroyed = false;
@@ -533,10 +691,14 @@ export class EvermeGlobeEngine {
   };
 
   private spatialPins = new Map<string, SpatialPinBinding>();
-  private currentHoveredId: string | null = null;
+  private hoverElement: HTMLElement | null = null;
+  private hoveredGeo: { lat: number; lon: number } | null = null;
+  private currentHoveredNodeId: string | null = null;
+  private currentHoveredArcId: string | null = null;
   private lastVisualState: EngineVisualState | null = null;
 
   private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpCamDir = new THREE.Vector3();
 
   constructor(container: HTMLElement, callbacks: GlobeCallbacks = {}) {
@@ -547,8 +709,8 @@ export class EvermeGlobeEngine {
       this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
 
-    const width = Math.max(1, container.clientWidth);
-    const height = Math.max(1, container.clientHeight);
+    this.viewportW = Math.max(1, container.clientWidth);
+    this.viewportH = Math.max(1, container.clientHeight);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -556,7 +718,7 @@ export class EvermeGlobeEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(width, height);
+    this.renderer.setSize(this.viewportW, this.viewportH);
     this.renderer.setClearColor(0x0a0b0d, 0);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -565,13 +727,14 @@ export class EvermeGlobeEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 100);
+    this.camera = new THREE.PerspectiveCamera(36, this.viewportW / this.viewportH, 0.1, 100);
     this.updateCameraTransform();
 
     this.buildStarfield();
     this.buildEarthAndAtmosphere();
     this.buildArcs();
     this.buildNodes();
+    this.buildSurfacePulseMesh();
 
     this.bindEvents();
     this.startVectorEarthLoad();
@@ -579,7 +742,7 @@ export class EvermeGlobeEngine {
   }
 
   private buildStarfield(): void {
-    const count = 1200;
+    const count = 1300;
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -601,7 +764,7 @@ export class EvermeGlobeEngine {
       positions[i * 3 + 1] = r * Math.cos(theta);
       positions[i * 3 + 2] = r * Math.sin(theta) * Math.sin(phi);
 
-      sizes[i] = 0.9 + w * 2.0;
+      sizes[i] = 0.85 + w * 1.9;
       phases[i] = u * Math.PI * 2;
 
       const warm = w > 0.8 ? 1 : 0;
@@ -657,7 +820,7 @@ export class EvermeGlobeEngine {
     earthMesh.name = 'obsidian-earth';
     this.scene.add(earthMesh);
 
-    const atmosGeo = new THREE.SphereGeometry(1.06, 96, 64);
+    const atmosGeo = new THREE.SphereGeometry(1.075, 96, 64);
     this.atmosMaterial = new THREE.ShaderMaterial({
       vertexShader: ATMOSPHERE_VERTEX_SHADER,
       fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
@@ -673,6 +836,54 @@ export class EvermeGlobeEngine {
     const atmosMesh = new THREE.Mesh(atmosGeo, this.atmosMaterial);
     atmosMesh.name = 'fresnel-atmosphere';
     this.scene.add(atmosMesh);
+
+    const coronaGeo = new THREE.SphereGeometry(1.24, 96, 64);
+    this.outerCoronaMaterial = new THREE.ShaderMaterial({
+      vertexShader: ATMOSPHERE_VERTEX_SHADER,
+      fragmentShader: OUTER_CORONA_FRAGMENT_SHADER,
+      uniforms: {
+        uInnerColor: { value: this.curThemeVecs.atmosInner },
+        uOuterColor: { value: this.curThemeVecs.atmosOuter },
+      },
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const coronaMesh = new THREE.Mesh(coronaGeo, this.outerCoronaMaterial);
+    coronaMesh.name = 'solar-corona-halo';
+    this.scene.add(coronaMesh);
+  }
+
+  private buildSurfacePulseMesh(): void {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    this.pulseMaterial = new THREE.ShaderMaterial({
+      vertexShader: SURFACE_PULSE_VERTEX_SHADER,
+      fragmentShader: SURFACE_PULSE_FRAGMENT_SHADER,
+      uniforms: {
+        uProgress: { value: 0 },
+        uColor: { value: new THREE.Vector3(...ACCENT_THEMES.coral.atmosInner) },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.pulseMesh = new THREE.Mesh(geo, this.pulseMaterial);
+    this.pulseMesh.visible = false;
+    this.pulseMesh.name = 'surface-pulse-ring';
+    this.scene.add(this.pulseMesh);
+  }
+
+  public triggerSurfacePulse(lat: number, lon: number, isSilver = false): void {
+    if (this.reducedMotion) return;
+    const pos = latLonToVec3(lat, lon, 1.006);
+    const normal = pos.clone().normalize().multiplyScalar(2);
+    this.pulseMesh.position.copy(pos);
+    this.pulseMesh.lookAt(normal);
+    this.pulseMesh.visible = true;
+    this.pulseStartMs = performance.now();
+    this.pulseIsSilver = isSilver;
   }
 
   private buildVectorLineMesh(
@@ -719,7 +930,7 @@ export class EvermeGlobeEngine {
       positions[i * 3] = v.x;
       positions[i * 3 + 1] = v.y;
       positions[i * 3 + 2] = v.z;
-      sizes[i] = 2.6 + (i % 4) * 0.45;
+      sizes[i] = 2.0 + (i % 4) * 0.42;
       phases[i] = (i * 0.67) % (Math.PI * 2);
     }
 
@@ -758,7 +969,6 @@ export class EvermeGlobeEngine {
       this.earthMaterial.needsUpdate = true;
       prevTex?.dispose();
 
-      // Crisp 3D vector coastlines + inland lakes + delicate river filigree (no political borders)
       const coastlinesMesh = this.buildVectorLineMesh(
         [...data.land, ...data.lakes],
         1.0008,
@@ -800,35 +1010,69 @@ export class EvermeGlobeEngine {
       layer: number;
     }> = [];
 
+    this.arcPickPolylines = [];
+    this.cometTracks = [];
+
+    let feederCometCount = 0;
+
     for (let aIdx = 0; aIdx < validArcs.length; aIdx += 1) {
       const arc = validArcs[aIdx];
       const fromNode = NODE_BY_ID.get(arc.fromId)!;
       const toNode = NODE_BY_ID.get(arc.toId)!;
 
       const isPrimary = arc.kind === 'primary';
-      const strandOffsets = isPrimary ? [-0.0038, 0, 0.0038] : [0];
+      const strandOffsets = isPrimary
+        ? [-0.0064, -0.0032, 0, 0.0032, 0.0064]
+        : [0];
       const segCount = isPrimary ? 72 : 44;
       const baseSpeed = (isPrimary ? 0.125 : 0.09) + ((aIdx * 13) % 7) * 0.012;
       const basePhase = (aIdx * 0.6180339887) % 1;
 
       for (let sIdx = 0; sIdx < strandOffsets.length; sIdx += 1) {
+        const offsetVal = strandOffsets[sIdx];
         const { points, arcLengthRad } = buildOceanCorridorCurve(
           fromNode.lat,
           fromNode.lon,
           toNode.lat,
           toNode.lon,
-          strandOffsets[sIdx],
+          offsetVal,
           segCount,
           isPrimary,
         );
+        const speed = baseSpeed * (1 + (sIdx % 3) * 0.04);
+        const phase = (basePhase + sIdx * 0.17) % 1;
+
         strands.push({
           arc,
           points,
           arcLen: arcLengthRad,
-          speed: baseSpeed * (1 + sIdx * 0.06),
-          phase: (basePhase + sIdx * 0.24) % 1,
+          speed,
+          phase,
           layer: isPrimary ? 0 : 1,
         });
+
+        // Register center strand for fast polyline picking & GPU comet-head flare sprites
+        if (offsetVal === 0) {
+          if (isPrimary) {
+            const pickSamples: THREE.Vector3[] = [];
+            const stride = Math.max(1, Math.floor(points.length / 15));
+            for (let k = 0; k < points.length; k += stride) {
+              pickSamples.push(points[k]);
+            }
+            if (pickSamples[pickSamples.length - 1] !== points[points.length - 1]) {
+              pickSamples.push(points[points.length - 1]);
+            }
+            this.arcPickPolylines.push({ arc, samples: pickSamples });
+
+            this.cometTracks.push(
+              { arc, points, speed, phase, layer: 0 },
+              { arc, points, speed, phase: (phase + 0.50) % 1, layer: 0 },
+            );
+          } else if (feederCometCount < 24) {
+            feederCometCount += 1;
+            this.cometTracks.push({ arc, points, speed, phase, layer: 1 });
+          }
+        }
       }
     }
 
@@ -934,6 +1178,50 @@ export class EvermeGlobeEngine {
     const lines = new THREE.LineSegments(this.arcsGeometry, this.arcsMaterial);
     lines.name = 'inspiration-arcs';
     this.scene.add(lines);
+
+    // Blazing GPU Comet-Head Sprite Layer riding along the silk corridors
+    const cCount = this.cometTracks.length;
+    const cPos = new Float32Array(cCount * 3);
+    const cStates = new Float32Array(cCount);
+    const cLayers = new Float32Array(cCount);
+    const cSeeds = new Float32Array(cCount);
+
+    for (let i = 0; i < cCount; i += 1) {
+      const tr = this.cometTracks[i];
+      const p0 = tr.points[0];
+      cPos[i * 3] = p0.x;
+      cPos[i * 3 + 1] = p0.y;
+      cPos[i * 3 + 2] = p0.z;
+      cLayers[i] = tr.layer;
+      cSeeds[i] = (i * 0.37) % 1;
+    }
+
+    this.cometGeometry = new THREE.BufferGeometry();
+    this.cometAttrPos = new THREE.BufferAttribute(cPos, 3);
+    this.cometAttrState = new THREE.BufferAttribute(cStates, 1);
+    this.cometGeometry.setAttribute('position', this.cometAttrPos);
+    this.cometGeometry.setAttribute('aState', this.cometAttrState);
+    this.cometGeometry.setAttribute('aLayer', new THREE.BufferAttribute(cLayers, 1));
+    this.cometGeometry.setAttribute('aSeed', new THREE.BufferAttribute(cSeeds, 1));
+
+    this.cometMaterial = new THREE.ShaderMaterial({
+      vertexShader: COMET_HEAD_VERTEX_SHADER,
+      fragmentShader: COMET_HEAD_FRAGMENT_SHADER,
+      uniforms: {
+        uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+        uPrimaryOpacity: { value: 1 },
+        uFeederOpacity: { value: 1 },
+        uTailEnd: { value: this.curThemeVecs.arcTailEnd },
+        uWaveCrestColor: { value: this.curThemeVecs.arcWaveCrest },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const comets = new THREE.Points(this.cometGeometry, this.cometMaterial);
+    comets.name = 'comet-heads';
+    this.scene.add(comets);
   }
 
   private buildNodes(): void {
@@ -950,6 +1238,10 @@ export class EvermeGlobeEngine {
       positions[i * 3] = pos.x;
       positions[i * 3 + 1] = pos.y;
       positions[i * 3 + 2] = pos.z;
+
+      this.nodeWorldPositions[i * 3] = pos.x;
+      this.nodeWorldPositions[i * 3 + 1] = pos.y;
+      this.nodeWorldPositions[i * 3 + 2] = pos.z;
 
       if (node.kind === 'landscape') {
         kinds[i] = 0;
@@ -998,6 +1290,7 @@ export class EvermeGlobeEngine {
 
   public setAccentTheme(theme: AccentThemeSpec): void {
     this.targetTheme = theme;
+    this.pulseMaterial.uniforms.uColor.value.set(...theme.atmosInner);
     if (this.reducedMotion) {
       this.lerpThemeColors(1);
     }
@@ -1049,7 +1342,29 @@ export class EvermeGlobeEngine {
       }
     }
 
-    const dimRest = state.hasActiveFocus || Boolean(state.hoveredNodeId);
+    if (state.hoveredArcId) {
+      hoverHighlightArcs.add(state.hoveredArcId);
+      const hArc = ALL_ARCS.find((a) => a.id === state.hoveredArcId);
+      if (hArc) {
+        hoverHighlightNodes.add(hArc.fromId);
+        hoverHighlightNodes.add(hArc.toId);
+      }
+    }
+
+    if (state.selectedArcId) {
+      hoverHighlightArcs.add(state.selectedArcId);
+      const sArc = ALL_ARCS.find((a) => a.id === state.selectedArcId);
+      if (sArc) {
+        hoverHighlightNodes.add(sArc.fromId);
+        hoverHighlightNodes.add(sArc.toId);
+      }
+    }
+
+    const dimRest =
+      state.hasActiveFocus ||
+      Boolean(state.hoveredNodeId) ||
+      Boolean(state.hoveredArcId) ||
+      Boolean(state.selectedArcId);
 
     const nodeArr = this.nodesAttrState.array as Float32Array;
     for (let i = 0; i < ALL_NODES.length; i += 1) {
@@ -1073,6 +1388,7 @@ export class EvermeGlobeEngine {
     const arcTransArr = this.arcsAttrTransStart.array as Float32Array;
     const nowShaderTime = this.currentShaderTime;
     let transDirty = false;
+    this.arcStateMap.clear();
 
     for (const span of this.arcSpans) {
       let arcState = 0;
@@ -1088,6 +1404,8 @@ export class EvermeGlobeEngine {
       } else if (dimRest) {
         arcState = 2;
       }
+
+      this.arcStateMap.set(span.arc.id, arcState);
 
       const prevState = arcArr[span.startVert];
       const changed = Math.abs(prevState - arcState) > 0.1;
@@ -1108,6 +1426,12 @@ export class EvermeGlobeEngine {
       this.arcsAttrPrevState.needsUpdate = true;
       this.arcsAttrTransStart.needsUpdate = true;
     }
+
+    const cometStateArr = this.cometAttrState.array as Float32Array;
+    for (let i = 0; i < this.cometTracks.length; i += 1) {
+      cometStateArr[i] = this.arcStateMap.get(this.cometTracks[i].arc.id) ?? 0;
+    }
+    this.cometAttrState.needsUpdate = true;
   }
 
   public registerSpatialPin(binding: SpatialPinBinding): () => void {
@@ -1120,12 +1444,17 @@ export class EvermeGlobeEngine {
     };
   }
 
-  public flyTo(lat: number, lon: number, distance = 1.72, durationMs = 900): void {
+  public registerHoverElement(el: HTMLElement | null): void {
+    this.hoverElement = el;
+    this.updateHoverDOM();
+  }
+
+  public flyTo(lat: number, lon: number, distance = 1.88, durationMs = 640): void {
     if (this.reducedMotion || durationMs <= 0) {
       this.flyTween = null;
       this.camLat = Math.max(-78, Math.min(78, lat));
       this.camLon = lon;
-      this.camDistance = Math.max(1.28, Math.min(3.25, distance));
+      this.camDistance = Math.max(1.32, Math.min(4.10, distance));
       this.velLat = 0;
       this.velLon = 0;
       this.velDist = 0;
@@ -1149,22 +1478,22 @@ export class EvermeGlobeEngine {
       fromDist: this.camDistance,
       toLat: Math.max(-78, Math.min(78, lat)),
       toLon: normCurrentLon + shortestDeltaLon,
-      toDist: Math.max(1.28, Math.min(3.25, distance)),
+      toDist: Math.max(1.32, Math.min(4.10, distance)),
     };
   }
 
   public zoomIn(): void {
     this.flyTween = null;
-    this.velDist -= 0.04;
+    this.velDist -= 0.14;
   }
 
   public zoomOut(): void {
     this.flyTween = null;
-    this.velDist += 0.04;
+    this.velDist += 0.14;
   }
 
   public resetCamera(): void {
-    this.flyTo(DEFAULT_CAM_LAT, DEFAULT_CAM_LON, DEFAULT_CAM_DISTANCE, 860);
+    this.flyTo(DEFAULT_CAM_LAT, DEFAULT_CAM_LON, DEFAULT_CAM_DISTANCE, 640);
   }
 
   private updateCameraTransform(): void {
@@ -1173,15 +1502,11 @@ export class EvermeGlobeEngine {
     this.camera.lookAt(0, 0, 0);
   }
 
-  private pickNodeAtClientPos(clientX: number, clientY: number): {
+  private pickNodeAtLocalPos(px: number, py: number): {
     node: AtlasNode;
     screenPos: { x: number; y: number };
   } | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const px = clientX - rect.left;
-    const py = clientY - rect.top;
     const vis = this.targetVisibility;
-
     this.tmpCamDir.copy(this.camera.position).normalize();
 
     let bestNode: AtlasNode | null = null;
@@ -1194,14 +1519,19 @@ export class EvermeGlobeEngine {
       if (node.kind === 'work' && !vis.works) continue;
       if (node.kind === 'note' && !vis.notes) continue;
 
-      const worldPos = latLonToVec3(node.lat, node.lon, 1.003);
-      if (worldPos.dot(this.tmpCamDir) < 0.14) continue;
+      const wx = this.nodeWorldPositions[i * 3];
+      const wy = this.nodeWorldPositions[i * 3 + 1];
+      const wz = this.nodeWorldPositions[i * 3 + 2];
 
-      this.tmpVec.copy(worldPos).project(this.camera);
+      if (wx * this.tmpCamDir.x + wy * this.tmpCamDir.y + wz * this.tmpCamDir.z < 0.14) {
+        continue;
+      }
+
+      this.tmpVec.set(wx, wy, wz).project(this.camera);
       if (this.tmpVec.z > 1) continue;
 
-      const sx = (this.tmpVec.x * 0.5 + 0.5) * rect.width;
-      const sy = (-this.tmpVec.y * 0.5 + 0.5) * rect.height;
+      const sx = (this.tmpVec.x * 0.5 + 0.5) * this.viewportW;
+      const sy = (-this.tmpVec.y * 0.5 + 0.5) * this.viewportH;
 
       const dx = sx - px;
       const dy = sy - py;
@@ -1218,9 +1548,87 @@ export class EvermeGlobeEngine {
     return bestNode ? { node: bestNode, screenPos: bestScreen } : null;
   }
 
+  private pickArcAtLocalPos(px: number, py: number): {
+    arc: AtlasArc;
+    screenPos: { x: number; y: number };
+    geo: { lat: number; lon: number };
+  } | null {
+    if (!this.targetVisibility.routes) return null;
+    this.tmpCamDir.copy(this.camera.position).normalize();
+
+    let bestArc: AtlasArc | null = null;
+    let bestDistSq = 12 * 12;
+    let bestScreen = { x: px, y: py };
+    let bestGeo = { lat: 0, lon: 0 };
+
+    for (let i = 0; i < this.arcPickPolylines.length; i += 1) {
+      const entry = this.arcPickPolylines[i];
+      const pts = entry.samples;
+      for (let j = 0; j < pts.length - 1; j += 1) {
+        const p0 = pts[j];
+        const p1 = pts[j + 1];
+
+        if (p0.dot(this.tmpCamDir) < 0.14 && p1.dot(this.tmpCamDir) < 0.14) continue;
+
+        this.tmpVec.copy(p0).project(this.camera);
+        this.tmpVecB.copy(p1).project(this.camera);
+        if (this.tmpVec.z > 1 || this.tmpVecB.z > 1) continue;
+
+        const ax = (this.tmpVec.x * 0.5 + 0.5) * this.viewportW;
+        const ay = (-this.tmpVec.y * 0.5 + 0.5) * this.viewportH;
+        const bx = (this.tmpVecB.x * 0.5 + 0.5) * this.viewportW;
+        const by = (-this.tmpVecB.y * 0.5 + 0.5) * this.viewportH;
+
+        const abx = bx - ax;
+        const aby = by - ay;
+        const abLenSq = abx * abx + aby * aby;
+        if (abLenSq < 1e-4) continue;
+
+        const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / abLenSq));
+        const cx = ax + abx * t;
+        const cy = ay + aby * t;
+        const dSq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestArc = entry.arc;
+          bestScreen = { x: cx, y: cy };
+          const mid = p0.clone().lerp(p1, t).normalize();
+          const lat = 90 - (Math.acos(Math.max(-1, Math.min(1, mid.y))) * 180) / Math.PI;
+          const phi = Math.atan2(mid.z, -mid.x);
+          const lon = ((((phi / (Math.PI * 2)) * 360 - 180 + 540) % 360) + 360) % 360 - 180;
+          bestGeo = { lat, lon };
+        }
+      }
+    }
+
+    return bestArc ? { arc: bestArc, screenPos: bestScreen, geo: bestGeo } : null;
+  }
+
+  private updateHoverDOM(): void {
+    const el = this.hoverElement;
+    const geo = this.hoveredGeo;
+    if (!el || !geo) return;
+
+    this.tmpCamDir.copy(this.camera.position).normalize();
+    const worldPos = latLonToVec3(geo.lat, geo.lon, 1.006);
+    const facing = worldPos.dot(this.tmpCamDir);
+    if (facing < 0.08) {
+      el.style.opacity = '0';
+      return;
+    }
+
+    this.tmpVec.copy(worldPos).project(this.camera);
+    const sx = (this.tmpVec.x * 0.5 + 0.5) * this.viewportW;
+    const sy = (-this.tmpVec.y * 0.5 + 0.5) * this.viewportH;
+    el.style.opacity = '1';
+    el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
+    el.dataset.quadX = sx > this.viewportW * 0.56 ? 'left' : 'right';
+    el.dataset.quadY = sy < 190 ? 'down' : 'up';
+  }
+
   private updateSpatialPins(): void {
     if (this.spatialPins.size === 0) return;
-    const rect = this.renderer.domElement.getBoundingClientRect();
     this.tmpCamDir.copy(this.camera.position).normalize();
 
     for (const pin of this.spatialPins.values()) {
@@ -1234,11 +1642,21 @@ export class EvermeGlobeEngine {
       }
 
       this.tmpVec.copy(worldPos).project(this.camera);
-      const sx = (this.tmpVec.x * 0.5 + 0.5) * rect.width;
-      const sy = (-this.tmpVec.y * 0.5 + 0.5) * rect.height;
+      const sx = (this.tmpVec.x * 0.5 + 0.5) * this.viewportW;
+      const sy = (-this.tmpVec.y * 0.5 + 0.5) * this.viewportH;
 
       const horizonFade = Math.max(0, Math.min(1, (facing - 0.08) / 0.16));
-      const inBounds = sx > -120 && sx < rect.width + 120 && sy > -90 && sy < rect.height + 90;
+      const inTelemetryDockZone = sx < 408 && sy > this.viewportH - 445;
+      const inRightControlsZone = sx > this.viewportW - 365 && sy > this.viewportH - 465;
+      const inTopBarZone = sy < 116 && (sx < 310 || sx > this.viewportW - 360);
+      const inBounds =
+        sx > -120 &&
+        sx < this.viewportW + 120 &&
+        sy > -90 &&
+        sy < this.viewportH + 90 &&
+        !inTelemetryDockZone &&
+        !inRightControlsZone &&
+        !inTopBarZone;
 
       if (!inBounds || horizonFade <= 0.02) {
         pin.element.style.opacity = '0';
@@ -1247,7 +1665,7 @@ export class EvermeGlobeEngine {
         pin.element.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
         pin.element.style.opacity = horizonFade.toFixed(3);
         pin.element.style.pointerEvents = horizonFade > 0.35 ? 'auto' : 'none';
-        pin.element.dataset.quadX = sx > rect.width * 0.56 ? 'left' : 'right';
+        pin.element.dataset.quadX = sx > this.viewportW * 0.56 ? 'left' : 'right';
         pin.element.dataset.quadY = sy < 190 ? 'down' : 'up';
       }
     }
@@ -1255,6 +1673,23 @@ export class EvermeGlobeEngine {
 
   private bindEvents(): void {
     const dom = this.renderer.domElement;
+
+    const handleResize = () => {
+      if (this.destroyed) return;
+      const w = Math.max(1, this.container.clientWidth);
+      const h = Math.max(1, this.container.clientHeight);
+      if (w === this.viewportW && h === this.viewportH) return;
+      this.viewportW = w;
+      this.viewportH = h;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    };
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(handleResize);
+      this.resizeObserver.observe(this.container);
+    }
 
     const onPointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
@@ -1282,21 +1717,55 @@ export class EvermeGlobeEngine {
           this.dragMoved = true;
         }
 
-        const scale = (this.camDistance - 0.8) * 0.14;
-        this.velLon = -dx * scale * 0.48;
-        this.velLat = dy * scale * 0.42;
+        // Crisp 1:1 responsive globe grip
+        const degPerPx = (this.camDistance - 0.72) * (128 / Math.max(420, this.viewportH));
+        this.velLon = -dx * degPerPx * 0.62;
+        this.velLat = dy * degPerPx * 0.56;
         this.camLon += this.velLon;
         this.camLat = Math.max(-78, Math.min(78, this.camLat + this.velLat));
         return;
       }
 
-      const hit = this.pickNodeAtClientPos(e.clientX, e.clientY);
-      const nextId = hit ? hit.node.id : null;
-      if (nextId !== this.currentHoveredId || hit) {
-        this.currentHoveredId = nextId;
-        dom.style.cursor = hit ? 'pointer' : 'grab';
-        this.callbacks.onHoverNode?.(hit ? hit.node : null, hit ? hit.screenPos : null);
+      const px = e.offsetX;
+      const py = e.offsetY;
+
+      const nodeHit = this.pickNodeAtLocalPos(px, py);
+      if (nodeHit) {
+        this.hoveredGeo = { lat: nodeHit.node.lat, lon: nodeHit.node.lon };
+        if (this.currentHoveredArcId !== null) {
+          this.currentHoveredArcId = null;
+          this.callbacks.onHoverArc?.(null, null);
+        }
+        if (this.currentHoveredNodeId !== nodeHit.node.id) {
+          this.currentHoveredNodeId = nodeHit.node.id;
+          this.callbacks.onHoverNode?.(nodeHit.node, nodeHit.screenPos);
+        }
+        dom.style.cursor = 'pointer';
+        return;
       }
+
+      if (this.currentHoveredNodeId !== null) {
+        this.currentHoveredNodeId = null;
+        this.callbacks.onHoverNode?.(null, null);
+      }
+
+      const arcHit = this.pickArcAtLocalPos(px, py);
+      if (arcHit) {
+        this.hoveredGeo = arcHit.geo;
+        if (this.currentHoveredArcId !== arcHit.arc.id) {
+          this.currentHoveredArcId = arcHit.arc.id;
+          this.callbacks.onHoverArc?.(arcHit.arc, arcHit.screenPos);
+        }
+        dom.style.cursor = 'pointer';
+        return;
+      }
+
+      this.hoveredGeo = null;
+      if (this.currentHoveredArcId !== null) {
+        this.currentHoveredArcId = null;
+        this.callbacks.onHoverArc?.(null, null);
+      }
+      dom.style.cursor = 'grab';
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -1307,33 +1776,52 @@ export class EvermeGlobeEngine {
       }
 
       if (!this.dragMoved) {
-        const hit = this.pickNodeAtClientPos(e.clientX, e.clientY);
-        this.callbacks.onSelectNode?.(hit ? hit.node : null);
+        const px = e.offsetX;
+        const py = e.offsetY;
+
+        const nodeHit = this.pickNodeAtLocalPos(px, py);
+        if (nodeHit) {
+          const isIso = Boolean(this.lastVisualState?.isolatedNodeIds.has(nodeHit.node.id));
+          this.triggerSurfacePulse(nodeHit.node.lat, nodeHit.node.lon, isIso);
+          this.callbacks.onSelectNode?.(nodeHit.node);
+        } else {
+          const arcHit = this.pickArcAtLocalPos(px, py);
+          if (arcHit) {
+            const isSev = Boolean(this.lastVisualState?.severedArcIds.has(arcHit.arc.id));
+            this.triggerSurfacePulse(arcHit.geo.lat, arcHit.geo.lon, isSev);
+            this.callbacks.onSelectArc?.(arcHit.arc);
+          } else {
+            this.callbacks.onSelectNode?.(null);
+            this.callbacks.onSelectArc?.(null);
+          }
+        }
       }
-      dom.style.cursor = this.currentHoveredId ? 'pointer' : 'grab';
+      dom.style.cursor =
+        this.currentHoveredNodeId || this.currentHoveredArcId ? 'pointer' : 'grab';
     };
 
     const onPointerLeave = () => {
-      if (this.currentHoveredId) {
-        this.currentHoveredId = null;
+      this.hoveredGeo = null;
+      if (this.currentHoveredNodeId !== null) {
+        this.currentHoveredNodeId = null;
         this.callbacks.onHoverNode?.(null, null);
       }
+      if (this.currentHoveredArcId !== null) {
+        this.currentHoveredArcId = null;
+        this.callbacks.onHoverArc?.(null, null);
+      }
+    };
+
+    const onDoubleClick = () => {
+      this.flyTween = null;
+      this.velDist -= 0.16;
     };
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       this.flyTween = null;
-      this.velDist += Math.sign(e.deltaY) * Math.min(0.10, Math.abs(e.deltaY) * 0.0005);
+      this.velDist += Math.sign(e.deltaY) * Math.min(0.14, Math.abs(e.deltaY) * 0.00065);
       this.callbacks.onCameraInteract?.();
-    };
-
-    const onResize = () => {
-      if (this.destroyed) return;
-      const w = Math.max(1, this.container.clientWidth);
-      const h = Math.max(1, this.container.clientHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
     };
 
     dom.style.cursor = 'grab';
@@ -1342,8 +1830,9 @@ export class EvermeGlobeEngine {
     dom.addEventListener('pointerup', onPointerUp);
     dom.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('pointerleave', onPointerLeave);
+    dom.addEventListener('dblclick', onDoubleClick);
     dom.addEventListener('wheel', onWheel, { passive: false });
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', handleResize);
 
     this.unbindEvents = () => {
       dom.removeEventListener('pointerdown', onPointerDown);
@@ -1351,17 +1840,48 @@ export class EvermeGlobeEngine {
       dom.removeEventListener('pointerup', onPointerUp);
       dom.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('pointerleave', onPointerLeave);
+      dom.removeEventListener('dblclick', onDoubleClick);
       dom.removeEventListener('wheel', onWheel);
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', handleResize);
     };
   }
 
   private unbindEvents: () => void = () => {};
 
+  private updateCometHeads(shaderTime: number): void {
+    const posArr = this.cometAttrPos.array as Float32Array;
+    const boost = (this.arcsMaterial.uniforms.uPulseBoost.value as number) || 1;
+    const trCount = this.cometTracks.length;
+
+    for (let i = 0; i < trCount; i += 1) {
+      const tr = this.cometTracks[i];
+      const st = this.arcStateMap.get(tr.arc.id) ?? 0;
+      const isFocused = st > 0.5 && st < 1.5;
+      const isRerouted = st > 3.5;
+      const speedMult = (1 + (isFocused ? 0.45 : 0) + (isRerouted ? 0.6 : 0)) * boost;
+      const headT = (((shaderTime * tr.speed * speedMult + tr.phase) % 1) + 1) % 1;
+
+      const pts = tr.points;
+      const maxIdx = pts.length - 1;
+      const fIdx = headT * maxIdx;
+      const i0 = Math.floor(fIdx);
+      const i1 = Math.min(maxIdx, i0 + 1);
+      const frac = fIdx - i0;
+
+      const p0 = pts[i0];
+      const p1 = pts[i1];
+      posArr[i * 3] = (p0.x + (p1.x - p0.x) * frac) * 1.003;
+      posArr[i * 3 + 1] = (p0.y + (p1.y - p0.y) * frac) * 1.003;
+      posArr[i * 3 + 2] = (p0.z + (p1.z - p0.z) * frac) * 1.003;
+    }
+    this.cometAttrPos.needsUpdate = true;
+  }
+
   private startLoop(): void {
     const tick = () => {
       if (this.destroyed) return;
       this.rafId = requestAnimationFrame(tick);
+      if (typeof document !== 'undefined' && document.hidden) return;
 
       const nowMs = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) * 0.001));
@@ -1383,7 +1903,8 @@ export class EvermeGlobeEngine {
 
       const damp = 1 - Math.exp(-10 * dt);
       this.lerpThemeColors(this.reducedMotion ? 1 : 1 - Math.exp(-8 * dt));
-      this.curLandscapesOp += ((this.targetVisibility.landscapes ? 1 : 0) - this.curLandscapesOp) * damp;
+      this.curLandscapesOp +=
+        ((this.targetVisibility.landscapes ? 1 : 0) - this.curLandscapesOp) * damp;
       this.curWorksOp += ((this.targetVisibility.works ? 1 : 0) - this.curWorksOp) * damp;
       this.curRoutesOp += ((this.targetVisibility.routes ? 1 : 0) - this.curRoutesOp) * damp;
       this.curNotesOp += ((this.targetVisibility.notes ? 1 : 0) - this.curNotesOp) * damp;
@@ -1394,19 +1915,39 @@ export class EvermeGlobeEngine {
 
       this.arcsMaterial.uniforms.uPrimaryOpacity.value = this.curRoutesOp;
       this.arcsMaterial.uniforms.uFeederOpacity.value = this.curNotesOp;
+      this.cometMaterial.uniforms.uPrimaryOpacity.value = this.curRoutesOp;
+      this.cometMaterial.uniforms.uFeederOpacity.value = this.curNotesOp;
+
       const curBoost = this.arcsMaterial.uniforms.uPulseBoost.value as number;
       this.arcsMaterial.uniforms.uPulseBoost.value =
         curBoost + (this.targetPulseBoost - curBoost) * damp;
 
+      this.updateCometHeads(shaderTime);
+
+      if (this.pulseMesh.visible) {
+        const pulseAge = nowMs - this.pulseStartMs;
+        if (pulseAge >= this.pulseDurationMs) {
+          this.pulseMesh.visible = false;
+        } else {
+          const p = Math.max(0, Math.min(1, pulseAge / this.pulseDurationMs));
+          const scale = 0.04 + (1 - Math.pow(1 - p, 2)) * 0.24 * (this.camDistance / 2.2);
+          this.pulseMesh.scale.set(scale, scale, 1);
+          this.pulseMaterial.uniforms.uProgress.value = p;
+          if (this.pulseIsSilver) {
+            this.pulseMaterial.uniforms.uColor.value.set(0.92, 0.94, 0.98);
+          } else {
+            this.pulseMaterial.uniforms.uColor.value.copy(this.curThemeVecs.atmosInner);
+          }
+        }
+      }
+
       if (this.flyTween) {
         const progress = Math.min(
           1,
-          (performance.now() - this.flyTween.startTime) / this.flyTween.duration,
+          (nowMs - this.flyTween.startTime) / this.flyTween.duration,
         );
-        const ease =
-          progress < 0.5
-            ? 4 * progress * progress * progress
-            : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+        // Snappy quintic ease-out for instant responsive arrival
+        const ease = 1 - Math.pow(1 - progress, 4);
 
         this.camLat =
           this.flyTween.fromLat + (this.flyTween.toLat - this.flyTween.fromLat) * ease;
@@ -1420,7 +1961,7 @@ export class EvermeGlobeEngine {
         }
       } else {
         if (!this.isDragging) {
-          const damping = Math.exp(-6.5 * dt);
+          const damping = Math.exp(-5.4 * dt);
           this.velLat *= damping;
           this.velLon *= damping;
 
@@ -1428,22 +1969,25 @@ export class EvermeGlobeEngine {
             !this.reducedMotion &&
             !this.lastVisualState?.hasActiveFocus &&
             !this.lastVisualState?.selectedNodeId &&
-            !this.currentHoveredId &&
+            !this.lastVisualState?.selectedArcId &&
+            !this.currentHoveredNodeId &&
+            !this.currentHoveredArcId &&
             Math.abs(this.velLon) < 0.03
-              ? 0.45 * dt
+              ? 0.42 * dt
               : 0;
 
           this.camLon += this.velLon + idleDrift;
           this.camLat = Math.max(-78, Math.min(78, this.camLat + this.velLat));
         }
 
-        const distDamping = Math.exp(-9 * dt);
-        this.camDistance = Math.max(1.28, Math.min(3.25, this.camDistance + this.velDist));
+        const distDamping = Math.exp(-7.5 * dt);
+        this.camDistance = Math.max(1.32, Math.min(4.10, this.camDistance + this.velDist));
         this.velDist *= distDamping;
       }
 
       this.updateCameraTransform();
       this.updateSpatialPins();
+      this.updateHoverDOM();
       this.renderer.render(this.scene, this.camera);
     };
 
@@ -1455,6 +1999,7 @@ export class EvermeGlobeEngine {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
     }
+    this.resizeObserver?.disconnect();
     this.unbindEvents();
     this.spatialPins.clear();
 

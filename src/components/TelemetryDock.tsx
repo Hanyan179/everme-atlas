@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   type ComputedTelemetry,
   type FleetMixItem,
@@ -16,11 +16,14 @@ import { RollingOdometer } from './RollingOdometer';
 
 interface TelemetryDockProps {
   telemetry: ComputedTelemetry;
-  activeScenario: FocusScenario | null;
+  activeScenarios: FocusScenario[];
   manualIsolatedCount: number;
+  manualSeveredCount: number;
+  pinnedArcSelected: boolean;
+  resetToken: number;
   locale: AtlasLocale;
   accentTheme: AccentThemeSpec;
-  onClickPinnedArc: () => void;
+  onTogglePinnedInspector: () => void;
   onSelectNodeId: (nodeId: string) => void;
 }
 
@@ -59,53 +62,115 @@ function MixIcon({ icon }: { icon: FleetMixItem['icon'] }): React.ReactElement {
 
 export function TelemetryDock({
   telemetry,
-  activeScenario,
+  activeScenarios,
   manualIsolatedCount,
+  manualSeveredCount,
+  pinnedArcSelected,
+  resetToken,
   locale,
   accentTheme,
-  onClickPinnedArc,
+  onTogglePinnedInspector,
   onSelectNodeId,
 }: TelemetryDockProps): React.ReactElement {
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [scrubbed, setScrubbed] = useState<{ index: number; value: number } | null>(null);
+  const [hoverScrub, setHoverScrub] = useState<{ index: number; value: number } | null>(null);
+  const [pinnedScrub, setPinnedScrub] = useState<{ index: number; value: number } | null>(null);
+  const [playIdx, setPlayIdx] = useState<number>(15);
 
   const copy = UI_COPY[locale];
   const baseGlobal = getBaseGlobalTelemetry(locale);
-  const localizedScenario = useMemo(
-    () => (activeScenario ? localizeScenario(activeScenario, locale) : null),
-    [activeScenario, locale],
-  );
 
+  const hasShockState =
+    telemetry.activeScenarioCount > 0 || manualIsolatedCount > 0 || manualSeveredCount > 0;
   const isIsolationView =
-    activeScenario?.id === 'private-isolation' || (!activeScenario && manualIsolatedCount > 0);
-  const showShockBreakdown = Boolean(activeScenario) || manualIsolatedCount > 0;
+    activeScenarios.some((s) => s.id === 'private-isolation') ||
+    (!telemetry.activeScenarioCount && (manualIsolatedCount > 0 || manualSeveredCount > 0));
 
-  const shockMetrics = localizedScenario?.shockMetrics ?? [
-    {
-      label: copy.defaultShockMetrics[0].label,
-      value: copy.defaultShockMetrics[0].value,
-      tone: 'coral' as const,
-    },
-    {
-      label: copy.defaultShockMetrics[1].label,
-      value: `${telemetry.isolatedNodeIds.size} ${copy.defaultShockMetrics[1].unitSuffix}`,
-      tone: 'neutral' as const,
-    },
-    {
-      label: copy.defaultShockMetrics[2].label,
-      value: `${telemetry.severedArcIds.size} ${copy.defaultShockMetrics[2].unitSuffix}`,
-      tone: 'neutral' as const,
-    },
-  ];
+  useEffect(() => {
+    setPinnedScrub(null);
+    setHoverScrub(null);
+    setPlayIdx(15);
+  }, [resetToken]);
 
-  const coverageBars = localizedScenario?.coverageBars ?? [...copy.defaultCoverageBars];
-  const relatedIds = activeScenario?.relatedNodeIds ?? [...telemetry.isolatedNodeIds].slice(0, 5);
+  useEffect(() => {
+    if (hasShockState || pinnedScrub !== null || hoverScrub !== null) return;
+    if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setPlayIdx(Math.max(0, telemetry.timelineSeries.length - 1));
+      return;
+    }
+    const seriesLen = Math.max(1, telemetry.timelineSeries.length);
+    const id = window.setInterval(() => {
+      setPlayIdx((prev) => (prev + 1) % seriesLen);
+    }, 840);
+    return () => window.clearInterval(id);
+  }, [hasShockState, pinnedScrub, hoverScrub, telemetry.timelineSeries.length]);
+
+  const shockMetrics =
+    telemetry.shockMetrics.length > 0
+      ? telemetry.shockMetrics
+      : [
+          {
+            label: copy.defaultShockMetrics[0].label,
+            value: copy.defaultShockMetrics[0].value,
+            tone: 'coral' as const,
+          },
+          {
+            label: copy.defaultShockMetrics[1].label,
+            value: `${telemetry.isolatedNodeIds.size} ${copy.defaultShockMetrics[1].unitSuffix}`,
+            tone: 'neutral' as const,
+          },
+          {
+            label: copy.defaultShockMetrics[2].label,
+            value: `${telemetry.severedArcIds.size} ${copy.defaultShockMetrics[2].unitSuffix}`,
+            tone: 'neutral' as const,
+          },
+        ];
+
+  const coverageBars =
+    telemetry.coverageBars.length > 0 ? telemetry.coverageBars : [...copy.defaultCoverageBars];
+  const relatedIds = telemetry.relatedNodeIds;
   const subtitleBody = telemetry.subtitle.replace(/^(2026年12月|Dec 2026) · /, '');
+
+  const activeTimeIdx = hasShockState
+    ? telemetry.timelineSeries.length - 1
+    : hoverScrub?.index ?? pinnedScrub?.index ?? playIdx;
+
+  const displayedHeroValue = (() => {
+    if (hasShockState) return telemetry.heroValue;
+    const sample = telemetry.timelineSeries[activeTimeIdx] ?? 78;
+    const baseNum = Number.parseFloat(telemetry.heroValue);
+    if (!Number.isFinite(baseNum)) return telemetry.heroValue;
+    const ratio = sample / 78;
+    return Math.max(290, baseNum * (0.86 + ratio * 0.14)).toFixed(1);
+  })();
+
+  const displayedMonth = hasShockState
+    ? copy.currentMonthLabel
+    : formatMonthByIndex(activeTimeIdx, locale);
+  const displayScrub = hoverScrub ?? pinnedScrub;
+  const playheadProgress =
+    telemetry.timelineSeries.length > 1
+      ? activeTimeIdx / (telemetry.timelineSeries.length - 1)
+      : 1;
+
+  const pillCountLabel = (() => {
+    if (!hasShockState) return baseGlobal.mixCountLabel;
+    if (telemetry.activeScenarioCount >= 2) {
+      return copy.activeScenariosCount(telemetry.activeScenarioCount);
+    }
+    if (activeScenarios.length === 1) {
+      return localizeScenario(activeScenarios[0], locale).meta;
+    }
+    if (manualSeveredCount > 0 && manualIsolatedCount === 0) {
+      return `${manualSeveredCount} ${locale === 'en' ? 'routes' : '条航路'}`;
+    }
+    return copy.manualIsolatedMeta(manualIsolatedCount);
+  })();
 
   return (
     <section className="telemetry-dock" aria-label={copy.telemetryAria}>
       <div className="hero-metric-row">
-        <RollingOdometer value={telemetry.heroValue} />
+        <RollingOdometer value={displayedHeroValue} />
         <span className="hero-unit">{telemetry.heroUnit}</span>
         {telemetry.heroDelta && (
           <span className="hero-delta-inline">{telemetry.heroDelta}</span>
@@ -113,18 +178,31 @@ export function TelemetryDock({
       </div>
 
       <div className="telemetry-subtitle">
-        {scrubbed ? (
+        {displayScrub ? (
           <>
-            <strong>{formatMonthByIndex(scrubbed.index, locale)}</strong>
+            <strong style={{ color: 'var(--signal-ui)' }}>
+              {formatMonthByIndex(displayScrub.index, locale)}
+            </strong>
             <span>·</span>
             <span>
-              {copy.monthlyActivityPrefix} {scrubbed.value}
+              {copy.monthlyActivityPrefix} {displayScrub.value}
             </span>
+            {pinnedScrub && (
+              <button
+                type="button"
+                className="scrub-clear-btn"
+                onClick={() => setPinnedScrub(null)}
+                title={locale === 'en' ? 'Resume live timeline playback' : '恢复自动播放'}
+                aria-label={locale === 'en' ? 'Resume timeline playback' : '恢复自动播放'}
+              >
+                ×
+              </button>
+            )}
           </>
-        ) : showShockBreakdown ? (
+        ) : hasShockState ? (
           <div className="shock-inline-strip">
             {shockMetrics.map((m, idx) => (
-              <React.Fragment key={m.label}>
+              <React.Fragment key={`${m.label}-${idx}`}>
                 {idx > 0 && <span aria-hidden="true">·</span>}
                 <span className="shock-inline-item">
                   <span>{m.label}</span>
@@ -141,7 +219,7 @@ export function TelemetryDock({
           </div>
         ) : (
           <>
-            <strong>{copy.currentMonthLabel}</strong>
+            <strong style={{ color: 'var(--signal-ui)' }}>{displayedMonth}</strong>
             <span>·</span>
             <span>{subtitleBody}</span>
           </>
@@ -152,6 +230,7 @@ export function TelemetryDock({
         values={telemetry.timelineSeries}
         baselineValues={telemetry.baselineSeries ?? undefined}
         splitIndex={isIsolationView ? 12 : undefined}
+        playheadIndex={hasShockState ? undefined : (pinnedScrub?.index ?? playIdx)}
         width={332}
         height={54}
         tone="coral"
@@ -161,10 +240,13 @@ export function TelemetryDock({
         interactive
         onHoverSample={(idx, val) => {
           if (idx !== null && val !== null) {
-            setScrubbed({ index: idx, value: val });
+            setHoverScrub({ index: idx, value: val });
           } else {
-            setScrubbed(null);
+            setHoverScrub(null);
           }
+        }}
+        onScrub={(idx, val) => {
+          setPinnedScrub({ index: idx, value: val });
         }}
       />
 
@@ -178,9 +260,9 @@ export function TelemetryDock({
 
       <button
         type="button"
-        className="pinned-strip"
-        onClick={onClickPinnedArc}
-        title={copy.pinnedArcTooltip}
+        className={`pinned-strip ${pinnedArcSelected ? 'pinned-strip--active' : ''}`}
+        onClick={onTogglePinnedInspector}
+        title={copy.pinnedInspectorAria}
       >
         <span className="pinned-strip-left">
           <span className="pinned-strip-wave" aria-hidden="true">
@@ -203,11 +285,11 @@ export function TelemetryDock({
           aria-expanded={drawerOpen}
         >
           <span className="drawer-header-left">
-            <span>{showShockBreakdown ? copy.scenarioImpactHeader : baseGlobal.mixLabel}</span>
+            <span>{hasShockState ? copy.scenarioImpactHeader : baseGlobal.mixLabel}</span>
             <span
               className="count-pill"
               style={
-                isIsolationView
+                isIsolationView || telemetry.activeScenarioCount >= 2
                   ? {
                       background: `rgba(${accentTheme.uiRgb}, 0.14)`,
                       color: accentTheme.ui,
@@ -215,11 +297,7 @@ export function TelemetryDock({
                   : undefined
               }
             >
-              {showShockBreakdown
-                ? localizedScenario
-                  ? localizedScenario.meta
-                  : copy.manualIsolatedMeta(manualIsolatedCount)
-                : baseGlobal.mixCountLabel}
+              {pillCountLabel}
             </span>
           </span>
           <svg
@@ -235,79 +313,82 @@ export function TelemetryDock({
           </svg>
         </button>
 
-        {drawerOpen && !showShockBreakdown && (
-          <div className="fleet-mix-grid">
-            {baseGlobal.mixItems.map((item) => (
-              <div key={item.id} className="fleet-mix-cell">
-                <div className="fleet-mix-row">
-                  <span className="fleet-mix-name">
-                    <MixIcon icon={item.icon} />
-                    <span>{item.label}</span>
-                  </span>
-                  <span className="fleet-mix-pct">{item.percent}</span>
-                </div>
-                <PercentageRailSparkline
-                  values={item.series}
-                  percent={item.sharePercent}
-                  accentHex={accentTheme.ui}
-                  sheenHex={accentTheme.sheen}
-                  accentRgb={accentTheme.uiRgb}
-                />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {drawerOpen && showShockBreakdown && (
-          <div className="shock-panel" style={{ marginTop: 8 }}>
-            <div className="coverage-list">
-              {coverageBars.map((bar) => (
-                <div key={bar.label} className="coverage-row">
-                  <div className="coverage-label-row">
-                    <span>{bar.label}</span>
-                    <span>{bar.percent}%</span>
-                  </div>
-                  <div className="coverage-track">
-                    <div
-                      className={`coverage-fill ${
-                        bar.tone === 'silver' ? 'coverage-fill--silver' : 'coverage-fill--coral'
-                      }`}
-                      style={{ width: `${bar.percent}%` }}
+        <div className={`drawer-collapse ${drawerOpen ? 'drawer-collapse--open' : ''}`}>
+          <div className="drawer-collapse-inner">
+            {!hasShockState ? (
+              <div className="fleet-mix-grid">
+                {baseGlobal.mixItems.map((item) => (
+                  <div key={item.id} className="fleet-mix-cell">
+                    <div className="fleet-mix-row">
+                      <span className="fleet-mix-name">
+                        <MixIcon icon={item.icon} />
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="fleet-mix-pct">{item.percent}</span>
+                    </div>
+                    <PercentageRailSparkline
+                      values={item.series}
+                      percent={item.sharePercent}
+                      playheadProgress={playheadProgress}
+                      accentHex={accentTheme.ui}
+                      sheenHex={accentTheme.sheen}
+                      accentRgb={accentTheme.uiRgb}
                     />
                   </div>
+                ))}
+              </div>
+            ) : (
+              <div className="shock-panel" style={{ marginTop: 8 }}>
+                <div className="coverage-list">
+                  {coverageBars.map((bar) => (
+                    <div key={bar.label} className="coverage-row">
+                      <div className="coverage-label-row">
+                        <span>{bar.label}</span>
+                        <span>{bar.percent}%</span>
+                      </div>
+                      <div className="coverage-track">
+                        <div
+                          className={`coverage-fill ${
+                            bar.tone === 'silver' ? 'coverage-fill--silver' : 'coverage-fill--coral'
+                          }`}
+                          style={{ width: `${bar.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
 
-            {relatedIds.length > 0 && (
-              <div className="exposed-list" aria-label={copy.relatedNodesAria}>
-                {relatedIds.map((id, idx) => {
-                  const raw = NODE_BY_ID.get(id);
-                  if (!raw) return null;
-                  const node = localizeNode(raw, locale);
-                  const isIso = telemetry.isolatedNodeIds.has(id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="exposed-row"
-                      style={{ '--item-idx': idx } as React.CSSProperties}
-                      onClick={() => onSelectNodeId(id)}
-                    >
-                      <span className="exposed-row-left">
-                        <span className="ui-code-badge">{node.code}</span>
-                        <span className="exposed-row-name">{node.name}</span>
-                      </span>
-                      <span className="exposed-row-val">
-                        {isIso ? copy.tagIsolatedShort : `${node.wordCountK.toFixed(1)}k`}
-                      </span>
-                    </button>
-                  );
-                })}
+                {relatedIds.length > 0 && (
+                  <div className="exposed-list" aria-label={copy.relatedNodesAria}>
+                    {relatedIds.map((id, idx) => {
+                      const raw = NODE_BY_ID.get(id);
+                      if (!raw) return null;
+                      const node = localizeNode(raw, locale);
+                      const isIso = telemetry.isolatedNodeIds.has(id);
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className="exposed-row"
+                          style={{ '--item-idx': idx } as React.CSSProperties}
+                          onClick={() => onSelectNodeId(id)}
+                        >
+                          <span className="exposed-row-left">
+                            <span className="ui-code-badge">{node.code}</span>
+                            <span className="exposed-row-name">{node.name}</span>
+                          </span>
+                          <span className="exposed-row-val">
+                            {isIso ? copy.tagIsolatedShort : `${node.wordCountK.toFixed(1)}k`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+        </div>
       </div>
     </section>
   );

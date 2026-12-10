@@ -11,12 +11,51 @@ export interface VectorMiniMapGeometry {
   landPath: string;
   coastPath: string;
   riversPath: string;
+  centerLat: number;
+  centerLon: number;
   spanLat: number;
   spanLon: number;
 }
 
 let cachedEarthData: VectorEarthData | null = null;
 let loadPromise: Promise<VectorEarthData> | null = null;
+
+/**
+ * Augments dataset coastal sparks up to ~920 coastal harbor points
+ * directly along Natural Earth vector coastlines for dense luminous shoreline texture.
+ */
+function buildDenseCoastalSparks(data: VectorEarthData, targetCount = 920): Array<[number, number]> {
+  const seen = new Set<string>();
+  const sparks: Array<[number, number]> = [];
+
+  const pushPt = (lon: number, lat: number) => {
+    if (lat < -56 || lat > 72) return;
+    const key = `${Math.round(lon * 2)}:${Math.round(lat * 2)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    sparks.push([lon, lat]);
+  };
+
+  for (const [lon, lat] of data.coastalSparks) {
+    pushPt(lon, lat);
+  }
+
+  // Deterministic pseudo-random stride along landmass perimeter rings
+  let strideAcc = 0;
+  for (let rIdx = 0; rIdx < data.land.length && sparks.length < targetCount; rIdx += 1) {
+    const ring = data.land[rIdx];
+    if (ring.length < 6) continue;
+    const step = ring.length > 180 ? Math.max(3, Math.floor(ring.length / 36)) : Math.max(2, Math.floor(ring.length / 8));
+    for (let i = 0; i < ring.length && sparks.length < targetCount; i += step) {
+      strideAcc = (strideAcc + 13) % 17;
+      if (strideAcc < 12) {
+        pushPt(ring[i][0], ring[i][1]);
+      }
+    }
+  }
+
+  return sparks;
+}
 
 export async function loadVectorEarthData(
   url = '/geo/earth-50m.json',
@@ -29,9 +68,13 @@ export async function loadVectorEarthData(
     if (!res.ok) {
       throw new Error(`Failed to load vector earth data (${res.status})`);
     }
-    const data = (await res.json()) as VectorEarthData;
-    cachedEarthData = data;
-    return data;
+    const raw = (await res.json()) as VectorEarthData;
+    const denseSparks = buildDenseCoastalSparks(raw, 920);
+    cachedEarthData = {
+      ...raw,
+      coastalSparks: denseSparks,
+    };
+    return cachedEarthData;
   })();
 
   return loadPromise;
@@ -180,14 +223,15 @@ export function extractVectorMiniMap(
   centerLat: number,
   centerLon: number,
   spanLat = 16,
+  explicitSpanLon?: number,
 ): VectorMiniMapGeometry {
   const viewW = 100;
   const viewH = 66;
   const cosLat = Math.max(0.32, Math.cos((centerLat * Math.PI) / 180));
-  const spanLon = (spanLat * (viewW / viewH)) / cosLat;
+  const spanLon = explicitSpanLon ?? (spanLat * (viewW / viewH)) / cosLat;
 
   if (!data) {
-    return { landPath: '', coastPath: '', riversPath: '', spanLat, spanLon };
+    return { landPath: '', coastPath: '', riversPath: '', centerLat, centerLon, spanLat, spanLon };
   }
 
   const projectPt = (lon: number, lat: number, shift: number): Pt2 => {
@@ -284,7 +328,30 @@ export function extractVectorMiniMap(
     landPath: landParts.join(''),
     coastPath: coastParts.join(''),
     riversPath: riverParts.join(''),
+    centerLat,
+    centerLon,
     spanLat,
     spanLon,
   };
+}
+
+/**
+ * Computes a framing bounding window for an ocean corridor arc (handling antimeridian wrap).
+ */
+export function extractVectorRouteMiniMap(
+  data: VectorEarthData | null,
+  fromLat: number,
+  fromLon: number,
+  toLat: number,
+  toLon: number,
+): VectorMiniMapGeometry {
+  const rawDeltaLon = ((((toLon - fromLon + 540) % 360) + 360) % 360) - 180;
+  const centerLon = ((((fromLon + rawDeltaLon * 0.5 + 180) % 360) + 360) % 360) - 180;
+  const centerLat = Math.max(-55, Math.min(62, (fromLat + toLat) * 0.5));
+  const cosLat = Math.max(0.38, Math.cos((centerLat * Math.PI) / 180));
+  const rawSpanLat = Math.abs(toLat - fromLat) * 1.65;
+  const rawSpanLon = Math.abs(rawDeltaLon) * 1.48;
+  const spanLat = Math.max(20, Math.min(82, Math.max(rawSpanLat, (rawSpanLon * cosLat) / (100 / 66))));
+  const spanLon = Math.max(30, Math.min(175, Math.max(rawSpanLon, (spanLat * (100 / 66)) / cosLat)));
+  return extractVectorMiniMap(data, centerLat, centerLon, spanLat, spanLon);
 }

@@ -1,9 +1,10 @@
-import React, { useId, useMemo, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 
 interface GlowSparklineProps {
   values: number[];
   baselineValues?: number[];
   splitIndex?: number;
+  playheadIndex?: number;
   areaFade?: boolean;
   width?: number;
   height?: number;
@@ -13,6 +14,7 @@ interface GlowSparklineProps {
   accentRgb?: string;
   interactive?: boolean;
   onHoverSample?: (index: number | null, value: number | null) => void;
+  onScrub?: (index: number, value: number) => void;
 }
 
 function buildSmoothCurve(points: Array<[number, number]>): string {
@@ -40,6 +42,7 @@ export function GlowSparkline({
   values,
   baselineValues,
   splitIndex,
+  playheadIndex,
   areaFade = false,
   width = 332,
   height = 54,
@@ -49,9 +52,14 @@ export function GlowSparkline({
   accentRgb = '255, 107, 107',
   interactive = false,
   onHoverSample,
+  onScrub,
 }: GlowSparklineProps): React.ReactElement {
   const uid = useId().replace(/:/g, '');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+
+  const effectiveSplit = splitIndex !== undefined ? splitIndex : playheadIndex;
+  const isLiveSplit = splitIndex === undefined && playheadIndex !== undefined;
 
   const { leftPath, rightPath, fullPath, areaPath, splitRightAreaPath, baselinePath, points, pivotIdx } =
     useMemo(() => {
@@ -90,13 +98,21 @@ export function GlowSparkline({
       const full = buildSmoothCurve(pts);
 
       const hasSplit =
-        splitIndex !== undefined && splitIndex > 1 && splitIndex < pts.length - 1;
-      const pIdx = hasSplit ? splitIndex! : pts.length - 1;
+        effectiveSplit !== undefined && effectiveSplit >= 1 && effectiveSplit < pts.length - 1;
+      const pIdx = hasSplit
+        ? effectiveSplit!
+        : effectiveSplit === 0
+          ? 0
+          : pts.length - 1;
 
-      const leftPts = hasSplit ? pts.slice(0, pIdx + 1) : pts;
-      const rightPts = hasSplit ? pts.slice(pIdx) : [];
+      const leftPts = effectiveSplit !== undefined && effectiveSplit < pts.length - 1
+        ? pts.slice(0, pIdx + 1)
+        : pts;
+      const rightPts = effectiveSplit !== undefined && effectiveSplit < pts.length - 1
+        ? pts.slice(pIdx)
+        : [];
 
-      const left = buildSmoothCurve(leftPts);
+      const left = leftPts.length > 1 ? buildSmoothCurve(leftPts) : '';
       const right = rightPts.length > 1 ? buildSmoothCurve(rightPts) : '';
 
       const last = pts[pts.length - 1];
@@ -104,7 +120,7 @@ export function GlowSparkline({
       const area = `${full} L ${last[0].toFixed(2)} ${height} L ${first[0].toFixed(2)} ${height} Z`;
 
       const rightArea =
-        rightPts.length > 1
+        !isLiveSplit && rightPts.length > 1
           ? `${right} L ${rightPts[rightPts.length - 1][0].toFixed(2)} ${height} L ${rightPts[0][0].toFixed(2)} ${height} Z`
           : '';
 
@@ -118,7 +134,7 @@ export function GlowSparkline({
         points: pts,
         pivotIdx: pIdx,
       };
-    }, [values, baselineValues, splitIndex, width, height]);
+    }, [values, baselineValues, effectiveSplit, isLiveSplit, width, height]);
 
   const activeIdx = hoverIdx !== null && points[hoverIdx] ? hoverIdx : pivotIdx;
   const activePt = points[activeIdx] ?? [width - 8, height / 2];
@@ -135,10 +151,9 @@ export function GlowSparkline({
     tone === 'alabaster' ? '#ffffff' : tone === 'silver' ? '#ffffff' : sheenHex;
   const glowColor = tone === 'alabaster' || tone === 'silver' ? '#eef1f6' : accentHex;
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!interactive || points.length === 0) return;
+  const resolveClosestIndex = (e: React.PointerEvent<SVGSVGElement>): number => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * width;
+    const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * width;
     let closest = 0;
     let bestD = Infinity;
     for (let i = 0; i < points.length; i += 1) {
@@ -148,12 +163,35 @@ export function GlowSparkline({
         closest = i;
       }
     }
+    return closest;
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || points.length === 0) return;
+    draggingRef.current = true;
+    const closest = resolveClosestIndex(e);
     setHoverIdx(closest);
-    onHoverSample?.(closest, values[closest]);
+    onScrub?.(closest, values[closest]);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || points.length === 0) return;
+    const closest = resolveClosestIndex(e);
+    setHoverIdx(closest);
+    if (draggingRef.current) {
+      onScrub?.(closest, values[closest]);
+    } else {
+      onHoverSample?.(closest, values[closest]);
+    }
+  };
+
+  const handlePointerUp = () => {
+    draggingRef.current = false;
   };
 
   const handlePointerLeave = () => {
     if (!interactive) return;
+    draggingRef.current = false;
     setHoverIdx(null);
     onHoverSample?.(null, null);
   };
@@ -162,8 +200,15 @@ export function GlowSparkline({
     <svg
       width="100%"
       viewBox={`0 0 ${width} ${height}`}
-      style={{ display: 'block', overflow: 'visible', cursor: interactive ? 'crosshair' : 'default' }}
+      style={{
+        display: 'block',
+        overflow: 'visible',
+        cursor: interactive ? 'pointer' : 'default',
+        userSelect: 'none',
+      }}
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
       aria-hidden="true"
     >
@@ -218,9 +263,9 @@ export function GlowSparkline({
           d={rightPath}
           fill="none"
           stroke="#eef1f6"
-          strokeOpacity="0.52"
-          strokeWidth="1.35"
-          strokeDasharray="3 3"
+          strokeOpacity={isLiveSplit ? '0.24' : '0.52'}
+          strokeWidth={isLiveSplit ? '1.15' : '1.35'}
+          strokeDasharray={isLiveSplit ? undefined : '3 3'}
           strokeLinecap="round"
         />
       )}
@@ -256,6 +301,7 @@ export function GlowSparkline({
 interface PercentageRailSparklineProps {
   values: number[];
   percent: number;
+  playheadProgress?: number;
   width?: number;
   height?: number;
   accentHex?: string;
@@ -266,6 +312,7 @@ interface PercentageRailSparklineProps {
 export function PercentageRailSparkline({
   values,
   percent,
+  playheadProgress,
   width = 148,
   height = 22,
   accentHex = '#ff6b6b',
@@ -289,7 +336,8 @@ export function PercentageRailSparkline({
       return [x, y];
     });
 
-    const clampedPct = Math.max(8, Math.min(92, percent));
+    const drift = playheadProgress !== undefined ? (playheadProgress - 0.5) * 6 : 0;
+    const clampedPct = Math.max(8, Math.min(92, percent + drift));
     const fx = padX + (clampedPct / 100) * usableW;
 
     return {
@@ -297,7 +345,7 @@ export function PercentageRailSparkline({
       flarePt: [fx, rail] as [number, number],
       railY: rail,
     };
-  }, [values, percent, width, height]);
+  }, [values, percent, playheadProgress, width, height]);
 
   return (
     <svg width="100%" viewBox={`0 0 ${width} ${height}`} style={{ display: 'block', overflow: 'visible' }} aria-hidden="true">

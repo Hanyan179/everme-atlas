@@ -10,14 +10,14 @@ import { type AtlasLocale, UI_COPY } from '../i18n/locale';
 import type { AccentThemeSpec } from '../theme/accentTheme';
 
 interface RightControlColumnProps {
-  visibility: LayerVisibility;
+  soloLayer: keyof LayerVisibility | null;
   telemetry: ComputedTelemetry;
-  activeScenarioId: string | null;
+  activeScenarioIds: ReadonlySet<string>;
   scenariosOpen: boolean;
   locale: AtlasLocale;
   accentTheme: AccentThemeSpec;
   onToggleScenariosOpen: () => void;
-  onToggleLayer: (key: keyof LayerVisibility) => void;
+  onToggleSoloLayer: (key: keyof LayerVisibility) => void;
   onSelectScenario: (scenario: FocusScenario) => void;
 }
 
@@ -87,14 +87,14 @@ const TRUNK_X = 7;
 const BRANCH_END_X = 19;
 
 export function RightControlColumn({
-  visibility,
+  soloLayer,
   telemetry,
-  activeScenarioId,
+  activeScenarioIds,
   scenariosOpen,
   locale,
   accentTheme,
   onToggleScenariosOpen,
-  onToggleLayer,
+  onToggleSoloLayer,
   onSelectScenario,
 }: RightControlColumnProps): React.ReactElement {
   const [hoveredRowIdx, setHoveredRowIdx] = useState<number | null>(null);
@@ -138,35 +138,51 @@ export function RightControlColumn({
     { key: 'notes', count: 148, label: copy.layerNotes, delta: telemetry.layerDeltas.notes },
   ];
 
-  const activeIdx = activeScenarioId
-    ? scenarios.findIndex((s) => s.id === activeScenarioId)
-    : -1;
-  const reachIdx = hoveredRowIdx !== null ? hoveredRowIdx : activeIdx;
+  const litIndices = useMemo(() => {
+    const indices = new Set<number>();
+    scenarios.forEach((s, idx) => {
+      if (activeScenarioIds.has(s.id)) {
+        indices.add(idx);
+      }
+    });
+    if (hoveredRowIdx !== null) {
+      indices.add(hoveredRowIdx);
+    }
+    return [...indices].sort((a, b) => a - b);
+  }, [scenarios, activeScenarioIds, hoveredRowIdx]);
+
+  const maxLitIdx = litIndices.length > 0 ? litIndices[litIndices.length - 1] : -1;
   const totalHeight = scenarios.length * ROW_HEIGHT;
   const lastRowCenterY = (scenarios.length - 1) * ROW_HEIGHT + ROW_HEIGHT / 2;
 
-  const makeBranchPath = (idx: number): string => {
+  const makeElbowPath = (idx: number): string => {
     const cy = idx * ROW_HEIGHT + ROW_HEIGHT / 2;
     const r = 6;
-    return `M ${TRUNK_X} 4 L ${TRUNK_X} ${cy - r} Q ${TRUNK_X} ${cy} ${TRUNK_X + r} ${cy} L ${BRANCH_END_X} ${cy}`;
+    return `M ${TRUNK_X} ${cy - r} Q ${TRUNK_X} ${cy} ${TRUNK_X + r} ${cy} L ${BRANCH_END_X} ${cy}`;
   };
+
+  const maxLitBottomY = maxLitIdx >= 0 ? maxLitIdx * ROW_HEIGHT + ROW_HEIGHT / 2 - 6 : 4;
 
   return (
     <aside className="right-control-column" aria-label={copy.rightColumnAria}>
       <div className="network-stats">
         {stats.map((item) => {
           const statId = `stat-${item.key}`;
+          const isSolo = soloLayer === item.key;
+          const isDimmed = soloLayer !== null && !isSolo;
           return (
             <button
               key={item.key}
               type="button"
-              className={`network-stat-btn ${flashKey === statId ? 'row-click-flash' : ''}`}
-              aria-pressed={visibility[item.key]}
+              className={`network-stat-btn ${isSolo ? 'network-stat-btn--solo' : ''} ${
+                isDimmed ? 'network-stat-btn--dimmed' : ''
+              } ${flashKey === statId ? 'row-click-flash' : ''}`}
+              aria-pressed={isSolo}
               onClick={() => {
                 triggerFlash(statId);
-                onToggleLayer(item.key);
+                onToggleSoloLayer(item.key);
               }}
-              title={copy.layerToggleTitle(item.label)}
+              title={copy.soloLayerHint(item.label)}
             >
               <span className="network-stat-top">
                 <span className="network-stat-num">{item.count}</span>
@@ -195,7 +211,11 @@ export function RightControlColumn({
         >
           <span className="drawer-header-left">
             <span>{copy.scenariosTitle}</span>
-            <span className="count-pill">{scenarios.length}</span>
+            <span className={`count-pill ${activeScenarioIds.size > 0 ? 'count-pill--active' : ''}`}>
+              {activeScenarioIds.size > 0
+                ? copy.activeScenariosCount(activeScenarioIds.size)
+                : scenarios.length}
+            </span>
           </span>
           <svg
             width="14"
@@ -210,92 +230,104 @@ export function RightControlColumn({
           </svg>
         </button>
 
-        {scenariosOpen && (
-          <div className="ui-scroll-fade-wrap">
-            <div className="branched-menu-scroll">
-              <div className="branched-menu" role="list">
-                <svg
-                  className="branched-menu__lines"
-                  height={totalHeight}
-                  viewBox={`0 0 24 ${totalHeight}`}
-                  aria-hidden="true"
-                >
-                  {/* Base continuous vertical trunk */}
-                  <line
-                    x1={TRUNK_X}
-                    y1={4}
-                    x2={TRUNK_X}
-                    y2={lastRowCenterY - 6}
-                    stroke="#363c48"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                  />
+        <div className={`drawer-collapse ${scenariosOpen ? 'drawer-collapse--open' : ''}`}>
+          <div className="drawer-collapse-inner">
+            <div className="ui-scroll-fade-wrap">
+              <div className="branched-menu-scroll">
+                <div className="branched-menu" role="list">
+                  <svg
+                    className="branched-menu__lines"
+                    height={totalHeight}
+                    viewBox={`0 0 24 ${totalHeight}`}
+                    aria-hidden="true"
+                  >
+                    {/* Base continuous vertical trunk */}
+                    <line
+                      x1={TRUNK_X}
+                      y1={4}
+                      x2={TRUNK_X}
+                      y2={lastRowCenterY - 6}
+                      stroke="#363c48"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
 
-                  {/* Curved elbow branches to each row */}
-                  {scenarios.map((s, idx) => {
-                    const cy = idx * ROW_HEIGHT + ROW_HEIGHT / 2;
-                    return (
+                    {/* Curved elbow branches to each row */}
+                    {scenarios.map((s, idx) => (
                       <path
                         key={s.id}
-                        d={`M ${TRUNK_X} ${cy - 6} Q ${TRUNK_X} ${cy} ${TRUNK_X + 6} ${cy} L ${BRANCH_END_X} ${cy}`}
+                        d={makeElbowPath(idx)}
                         fill="none"
                         stroke="#363c48"
                         strokeWidth="1.5"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
+                    ))}
+
+                    {/* Lit vertical trunk down to lowest active/hovered branch */}
+                    {maxLitIdx >= 0 && (
+                      <line
+                        x1={TRUNK_X}
+                        y1={4}
+                        x2={TRUNK_X}
+                        y2={Math.max(4, maxLitBottomY)}
+                        stroke={accentTheme.ui}
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* Multi-branch illuminated curved elbows for ALL active scenarios + hover */}
+                    {litIndices.map((idx) => (
+                      <path
+                        key={`reach-${idx}`}
+                        d={makeElbowPath(idx)}
+                        pathLength={1}
+                        fill="none"
+                        stroke={accentTheme.ui}
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="branched-menu__reach"
+                      />
+                    ))}
+                  </svg>
+
+                  {scenarios.map((scenario, idx) => {
+                    const active = activeScenarioIds.has(scenario.id);
+                    const isReroute = scenario.isolatedNodeIds.length > 0;
+                    const rowKey = `row-${scenario.id}`;
+                    return (
+                      <button
+                        key={scenario.id}
+                        type="button"
+                        role="listitem"
+                        className={`branched-menu__row ${
+                          active ? 'branched-menu__row--active' : ''
+                        } ${isReroute ? 'branched-menu__row--reroute' : ''} ${
+                          flashKey === rowKey ? 'row-click-flash' : ''
+                        }`}
+                        onMouseEnter={() => setHoveredRowIdx(idx)}
+                        onMouseLeave={() => setHoveredRowIdx(null)}
+                        onClick={() => {
+                          triggerFlash(rowKey);
+                          onSelectScenario(scenario);
+                        }}
+                      >
+                        <span className="tree-item-left">
+                          <ScenarioIcon kind={scenario.icon} />
+                          <span className="tree-item-title">{scenario.title}</span>
+                        </span>
+                        <span className="tree-item-meta">{scenario.meta}</span>
+                      </button>
                     );
                   })}
-
-                  {/* Animated accent reach path highlighting active/hovered branch */}
-                  {reachIdx >= 0 && (
-                    <path
-                      key={`reach-${reachIdx}`}
-                      d={makeBranchPath(reachIdx)}
-                      pathLength={1}
-                      fill="none"
-                      stroke={accentTheme.ui}
-                      strokeWidth="1.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="branched-menu__reach"
-                    />
-                  )}
-                </svg>
-
-                {scenarios.map((scenario, idx) => {
-                  const active = activeScenarioId === scenario.id;
-                  const isReroute = scenario.isolatedNodeIds.length > 0;
-                  const rowKey = `row-${scenario.id}`;
-                  return (
-                    <button
-                      key={scenario.id}
-                      type="button"
-                      role="listitem"
-                      className={`branched-menu__row ${
-                        active ? 'branched-menu__row--active' : ''
-                      } ${isReroute ? 'branched-menu__row--reroute' : ''} ${
-                        flashKey === rowKey ? 'row-click-flash' : ''
-                      }`}
-                      onMouseEnter={() => setHoveredRowIdx(idx)}
-                      onMouseLeave={() => setHoveredRowIdx(null)}
-                      onClick={() => {
-                        triggerFlash(rowKey);
-                        onSelectScenario(scenario);
-                      }}
-                    >
-                      <span className="tree-item-left">
-                        <ScenarioIcon kind={scenario.icon} />
-                        <span className="tree-item-title">{scenario.title}</span>
-                      </span>
-                      <span className="tree-item-meta">{scenario.meta}</span>
-                    </button>
-                  );
-                })}
+                </div>
               </div>
             </div>
           </div>
-        )}
+        </div>
       </div>
     </aside>
   );

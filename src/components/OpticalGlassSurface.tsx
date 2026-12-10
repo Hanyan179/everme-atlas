@@ -81,8 +81,8 @@ export const OpticalGlassSurface = React.forwardRef<
       handle.triggerWave({
         mode: 'iris-enter',
         tone: configRef.current.tone,
-        intensity: 1.25,
-        durationMs: 760,
+        intensity: 1.2,
+        durationMs: 620,
         refractBlur: true,
       });
     }
@@ -120,8 +120,8 @@ export const OpticalGlassSurface = React.forwardRef<
         originY: ly,
         mode: 'click',
         tone: configRef.current.tone === 'neutral' ? 'coral' : configRef.current.tone,
-        intensity: 1.15,
-        durationMs: 740,
+        intensity: 1.1,
+        durationMs: 620,
         refractBlur: clickRefract,
       });
     }

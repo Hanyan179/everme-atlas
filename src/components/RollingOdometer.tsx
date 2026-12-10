@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 
 interface RollingOdometerProps {
   value: string;
@@ -10,14 +10,23 @@ interface SpinDigitColumnProps {
   directionHint: -1 | 0 | 1;
 }
 
-const STIFFNESS = 82;
-const DAMPING = 14.8;
+const STIFFNESS = 185;
+const DAMPING = 22.0;
 
+/**
+ * Spring-damped mechanical digit column mutating 3 persistent DOM spans directly in RAF
+ * (0 React re-renders per frame while rolling).
+ */
 function SpinDigitColumn({
   digit,
   colIdx,
   directionHint,
 }: SpinDigitColumnProps): React.ReactElement {
+  const colRef = useRef<HTMLSpanElement | null>(null);
+  const prevSpanRef = useRef<HTMLSpanElement | null>(null);
+  const curSpanRef = useRef<HTMLSpanElement | null>(null);
+  const nextSpanRef = useRef<HTMLSpanElement | null>(null);
+
   const posRef = useRef<number>(digit);
   const velRef = useRef<number>(0);
   const targetRef = useRef<number>(digit);
@@ -25,11 +34,60 @@ function SpinDigitColumn({
   const startAtRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
 
-  const [renderState, setRenderState] = useState<{
-    pos: number;
-    vel: number;
-    settled: boolean;
-  }>({ pos: digit, vel: 0, settled: true });
+  const paintSettled = (finalDigit: number) => {
+    const col = colRef.current;
+    const prevEl = prevSpanRef.current;
+    const curEl = curSpanRef.current;
+    const nextEl = nextSpanRef.current;
+    if (!col || !prevEl || !curEl || !nextEl) return;
+
+    col.classList.remove('spin-col--rolling');
+    prevEl.style.display = 'none';
+    nextEl.style.display = 'none';
+
+    curEl.textContent = String(finalDigit);
+    curEl.style.display = 'flex';
+    curEl.style.transform = 'none';
+    curEl.style.opacity = '1';
+    curEl.style.filter = 'none';
+    curEl.style.zIndex = '200';
+  };
+
+  const paintFrame = (pos: number, vel: number) => {
+    const col = colRef.current;
+    const refs = [prevSpanRef.current, curSpanRef.current, nextSpanRef.current];
+    if (!col || !refs[0] || !refs[1] || !refs[2]) return;
+
+    col.classList.add('spin-col--rolling');
+    const base = Math.floor(pos);
+    const frac = pos - base;
+    const offsets = [-1, 0, 1] as const;
+
+    for (let i = 0; i < 3; i += 1) {
+      const el = refs[i]!;
+      const rel = offsets[i] - frac;
+      if (Math.abs(rel) > 1.08) {
+        el.style.display = 'none';
+        continue;
+      }
+      const val = (((base + offsets[i]) % 10) + 10) % 10;
+      const yPx = rel * 44;
+      const depthScale = Math.max(0.84, 1 - Math.abs(rel) * 0.14);
+      const opacity = Math.max(0, 1 - Math.abs(rel) * 1.45);
+      const blurPx = Math.min(1.65, Math.abs(vel) * 0.12 + Math.abs(rel) * 0.55);
+
+      el.textContent = String(val);
+      el.style.display = 'flex';
+      el.style.transform = `translate3d(0, ${yPx.toFixed(2)}px, 0) scale(${depthScale.toFixed(3)})`;
+      el.style.opacity = opacity.toFixed(3);
+      el.style.filter = blurPx > 0.10 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
+      el.style.zIndex = String(Math.round(200 - Math.abs(rel) * 100));
+    }
+  };
+
+  useEffect(() => {
+    paintSettled(digit);
+  }, []);
 
   useEffect(() => {
     if (digit === lastDigitRef.current) return;
@@ -49,7 +107,7 @@ function SpinDigitColumn({
       posRef.current = digit;
       velRef.current = 0;
       targetRef.current = digit;
-      setRenderState({ pos: digit, vel: 0, settled: true });
+      paintSettled(digit);
       return;
     }
 
@@ -61,7 +119,7 @@ function SpinDigitColumn({
     }
 
     targetRef.current = targetRef.current + delta;
-    startAtRef.current = performance.now() + colIdx * 55;
+    startAtRef.current = performance.now() + colIdx * 30;
 
     if (rafRef.current !== null) return;
 
@@ -71,7 +129,6 @@ function SpinDigitColumn({
       lastMs = now;
 
       if (now < startAtRef.current) {
-        setRenderState({ pos: posRef.current, vel: velRef.current, settled: false });
         rafRef.current = requestAnimationFrame(step);
         return;
       }
@@ -82,19 +139,19 @@ function SpinDigitColumn({
       posRef.current += velRef.current * dt;
 
       const settled =
-        Math.abs(targetRef.current - posRef.current) < 0.004 &&
-        Math.abs(velRef.current) < 0.025;
+        Math.abs(targetRef.current - posRef.current) < 0.005 &&
+        Math.abs(velRef.current) < 0.03;
 
       if (settled) {
         posRef.current = digit;
         targetRef.current = digit;
         velRef.current = 0;
         rafRef.current = null;
-        setRenderState({ pos: digit, vel: 0, settled: true });
+        paintSettled(digit);
         return;
       }
 
-      setRenderState({ pos: posRef.current, vel: velRef.current, settled: false });
+      paintFrame(posRef.current, velRef.current);
       rafRef.current = requestAnimationFrame(step);
     };
 
@@ -109,45 +166,13 @@ function SpinDigitColumn({
     };
   }, []);
 
-  if (renderState.settled) {
-    return (
-      <span className="spin-col" aria-hidden="true">
-        <span className="spin-digit spin-digit--settled">{digit}</span>
-      </span>
-    );
-  }
-
-  const base = Math.floor(renderState.pos);
-  const frac = renderState.pos - base;
-  const offsets = [-1, 0, 1, 2];
-
   return (
-    <span className="spin-col spin-col--rolling" aria-hidden="true">
-      {offsets.map((dOff) => {
-        const rel = dOff - frac;
-        if (Math.abs(rel) > 1.08) return null;
-        const val = (((base + dOff) % 10) + 10) % 10;
-        const yPx = rel * 24;
-        const depthScale = Math.max(0.84, 1 - Math.abs(rel) * 0.14);
-        const opacity = Math.max(0, 1 - Math.abs(rel) * 1.15);
-        const blurPx = Math.min(2.4, Math.abs(renderState.vel) * 0.22 + Math.abs(rel) * 0.72);
-        const zIndex = Math.round(200 - Math.abs(rel) * 100);
-
-        return (
-          <span
-            key={dOff}
-            className="spin-digit"
-            style={{
-              transform: `translate3d(0, ${yPx.toFixed(2)}px, 0) scale(${depthScale.toFixed(3)})`,
-              opacity: Number(opacity.toFixed(3)),
-              filter: blurPx > 0.08 ? `blur(${blurPx.toFixed(2)}px)` : 'none',
-              zIndex,
-            }}
-          >
-            {val}
-          </span>
-        );
-      })}
+    <span ref={colRef} className="spin-col" aria-hidden="true">
+      <span ref={prevSpanRef} className="spin-digit" style={{ display: 'none' }} />
+      <span ref={curSpanRef} className="spin-digit spin-digit--settled">
+        {digit}
+      </span>
+      <span ref={nextSpanRef} className="spin-digit" style={{ display: 'none' }} />
     </span>
   );
 }

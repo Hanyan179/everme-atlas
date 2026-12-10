@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import {
+  type AtlasArc,
   type AtlasNode,
+  localizeArc,
   localizeNode,
   NODE_BY_ID,
   type SpatialCalloutSpec,
@@ -13,7 +15,9 @@ interface SpatialCalloutLayerProps {
   engine: EvermeGlobeEngine | null;
   callouts: SpatialCalloutSpec[];
   isolatedNodeIds: ReadonlySet<string>;
-  hovered: { node: AtlasNode; x: number; y: number } | null;
+  severedArcIds: ReadonlySet<string>;
+  hoveredNode: AtlasNode | null;
+  hoveredArc: AtlasArc | null;
   locale: AtlasLocale;
   onSelectNodeId: (nodeId: string) => void;
 }
@@ -136,25 +140,46 @@ export function SpatialCalloutLayer({
   engine,
   callouts,
   isolatedNodeIds,
-  hovered,
+  severedArcIds,
+  hoveredNode,
+  hoveredArc,
   locale,
   onSelectNodeId,
 }: SpatialCalloutLayerProps): React.ReactElement {
+  const hoverRootRef = useRef<HTMLDivElement | null>(null);
   const copy = UI_COPY[locale];
   const firstIsolatedId = callouts.find((c) => c.kind === 'isolated')?.nodeId ?? null;
-  const hoverAlreadyPinned = hovered ? callouts.some((c) => c.nodeId === hovered.node.id) : false;
+  const hoverAlreadyPinned = hoveredNode ? callouts.some((c) => c.nodeId === hoveredNode.id) : false;
 
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
-  const hoverQuadX = hovered && hovered.x > vw * 0.56 ? 'left' : 'right';
-  const hoverQuadY = hovered && hovered.y < 190 ? 'down' : 'up';
-  const hoveredIsIsolated = hovered ? isolatedNodeIds.has(hovered.node.id) : false;
+  const showHoverNode = Boolean(hoveredNode && !hoverAlreadyPinned);
+  const showHoverArc = Boolean(!hoveredNode && hoveredArc);
+
+  useEffect(() => {
+    if (!engine) return;
+    if (showHoverNode || showHoverArc) {
+      engine.registerHoverElement(hoverRootRef.current);
+      return () => engine.registerHoverElement(null);
+    }
+    engine.registerHoverElement(null);
+    return undefined;
+  }, [engine, showHoverNode, showHoverArc, hoveredNode?.id, hoveredArc?.id]);
+
+  const hoveredIsIsolated = hoveredNode ? isolatedNodeIds.has(hoveredNode.id) : false;
+  const hoveredArcSevered = hoveredArc ? severedArcIds.has(hoveredArc.id) : false;
   const hoveredLocalized = useMemo(
-    () => (hovered ? localizeNode(hovered.node, locale) : null),
-    [hovered, locale],
+    () => (hoveredNode ? localizeNode(hoveredNode, locale) : null),
+    [hoveredNode, locale],
+  );
+  const hoveredArcLocalized = useMemo(
+    () => (hoveredArc ? localizeArc(hoveredArc, locale) : null),
+    [hoveredArc, locale],
   );
 
   return (
-    <div className="spatial-callout-layer" aria-hidden={callouts.length === 0 && !hovered}>
+    <div
+      className="spatial-callout-layer"
+      aria-hidden={callouts.length === 0 && !showHoverNode && !showHoverArc}
+    >
       {callouts.map((c) => (
         <SpatialPinItem
           key={c.nodeId}
@@ -166,16 +191,17 @@ export function SpatialCalloutLayer({
         />
       ))}
 
-      {hovered && hoveredLocalized && !hoverAlreadyPinned && (
+      {(showHoverNode || showHoverArc) && (
         <div
-          key={`hover-${hovered.node.id}`}
+          key={hoveredNode ? `hover-node-${hoveredNode.id}` : `hover-arc-${hoveredArc?.id}`}
+          ref={hoverRootRef}
           className="spatial-pin-wrapper hover-callout-root"
-          data-quad-x={hoverQuadX}
-          data-quad-y={hoverQuadY}
-          style={{ transform: `translate3d(${hovered.x.toFixed(1)}px, ${hovered.y.toFixed(1)}px, 0)` }}
+          style={{ opacity: 0 }}
         >
           <span
-            className={`ui-signal-dot ${hoveredIsIsolated ? 'ui-signal-dot--fault' : ''}`}
+            className={`ui-signal-dot ${
+              (showHoverNode ? hoveredIsIsolated : hoveredArcSevered) ? 'ui-signal-dot--fault' : ''
+            }`}
             aria-hidden="true"
           />
           <svg className="node-callout-leader" viewBox="0 0 48 32" aria-hidden="true">
@@ -184,33 +210,61 @@ export function SpatialCalloutLayer({
           <div className="node-callout-card-wrap">
             <OpticalGlassSurface
               radius={24}
-              tone={hoveredIsIsolated ? 'silver' : 'coral'}
+              tone={(showHoverNode ? hoveredIsIsolated : hoveredArcSevered) ? 'silver' : 'coral'}
               surfaceKey="hover-callout"
               ambient
               enterWave
             >
-              <div className="callout-trigger-btn--card" style={{ cursor: 'default' }}>
-                <div className="callout-card-head">
-                  <span className="callout-card-title">{hoveredLocalized.name}</span>
-                  <span
-                    className={`callout-card-badge ${
-                      hoveredIsIsolated ? 'callout-card-badge--fault' : ''
-                    }`}
-                  >
-                    {hoveredIsIsolated ? copy.hoverBadgePrivate : hovered.node.code}
-                  </span>
+              {showHoverNode && hoveredLocalized && hoveredNode ? (
+                <div className="callout-trigger-btn--card" style={{ cursor: 'default' }}>
+                  <div className="callout-card-head">
+                    <span className="callout-card-title">{hoveredLocalized.name}</span>
+                    <span
+                      className={`callout-card-badge ${
+                        hoveredIsIsolated ? 'callout-card-badge--fault' : ''
+                      }`}
+                    >
+                      {hoveredIsIsolated ? copy.hoverBadgePrivate : hoveredNode.code}
+                    </span>
+                  </div>
+                  <div className="callout-card-sub">{hoveredLocalized.subtitle}</div>
+                  <div className="callout-card-foot">
+                    <span className="callout-card-metric">
+                      <strong>{hoveredNode.wordCountK.toFixed(1)}</strong>
+                      <span>{copy.wordUnitShort}</span>
+                    </span>
+                    <span style={{ fontSize: 11.5, color: '#8e95a2' }}>
+                      {copy.arcsCountLabel(hoveredNode.connectionsCount)}
+                    </span>
+                  </div>
                 </div>
-                <div className="callout-card-sub">{hoveredLocalized.subtitle}</div>
-                <div className="callout-card-foot">
-                  <span className="callout-card-metric">
-                    <strong>{hovered.node.wordCountK.toFixed(1)}</strong>
-                    <span>{copy.wordUnitShort}</span>
-                  </span>
-                  <span style={{ fontSize: 11.5, color: '#8e95a2' }}>
-                    {copy.arcsCountLabel(hovered.node.connectionsCount)}
-                  </span>
-                </div>
-              </div>
+              ) : (
+                hoveredArcLocalized &&
+                hoveredArc && (
+                  <div className="callout-trigger-btn--card" style={{ cursor: 'default' }}>
+                    <div className="callout-card-head">
+                      <span className="callout-card-title">{hoveredArcLocalized.label}</span>
+                      <span
+                        className={`callout-card-badge ${
+                          hoveredArcSevered ? 'callout-card-badge--fault' : ''
+                        }`}
+                      >
+                        {hoveredArcSevered ? copy.hoverBadgePrivate : copy.tagArc}
+                      </span>
+                    </div>
+                    <div className="callout-card-sub">{copy.arcHoverTag}</div>
+                    <div className="callout-card-foot">
+                      <span className="callout-card-metric">
+                        <strong>{hoveredArc.distanceKm.toLocaleString('en-US')}</strong>
+                        <span>km</span>
+                      </span>
+                      <span style={{ fontSize: 11.5, color: '#8e95a2' }}>
+                        {hoveredArcLocalized.readLabel}
+                      </span>
+                    </div>
+                  </div>
+                )
+              )}
             </OpticalGlassSurface>
           </div>
         </div>

@@ -30,6 +30,9 @@ type FilterCategory = 'all' | 'landscape' | 'work' | 'arc' | 'scenario' | 'isola
 interface SearchOverlayProps {
   open: boolean;
   isolatedNodeIds: ReadonlySet<string>;
+  selectedNodeId: string | null;
+  selectedArcId: string | null;
+  activeScenarioIds: ReadonlySet<string>;
   locale: AtlasLocale;
   accentTheme: AccentThemeSpec;
   onOpen: () => void;
@@ -40,6 +43,9 @@ interface SearchOverlayProps {
 export function SearchOverlay({
   open,
   isolatedNodeIds,
+  selectedNodeId,
+  selectedArcId,
+  activeScenarioIds,
   locale,
   accentTheme,
   onOpen,
@@ -109,29 +115,37 @@ export function SearchOverlay({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return allItems
-      .filter((item) => {
-        if (filter === 'landscape' && !(item.type === 'node' && item.node.kind === 'landscape')) {
-          return false;
-        }
-        if (filter === 'work' && !(item.type === 'node' && item.node.kind === 'work')) {
-          return false;
-        }
-        if (filter === 'arc' && item.type !== 'arc') return false;
-        if (filter === 'scenario' && item.type !== 'scenario') return false;
-        if (filter === 'isolated' && !(item.type === 'node' && isolatedNodeIds.has(item.id))) {
-          return false;
-        }
-        if (!q) return true;
-        return (
-          item.title.toLowerCase().includes(q) ||
-          item.subtitle.toLowerCase().includes(q) ||
-          item.code.toLowerCase().includes(q) ||
-          item.tag.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, 20);
-  }, [allItems, filter, query, isolatedNodeIds]);
+    const isItemActive = (item: SearchItem) =>
+      (item.type === 'node' && selectedNodeId === item.id) ||
+      (item.type === 'arc' && selectedArcId === item.id) ||
+      (item.type === 'scenario' && activeScenarioIds.has(item.id));
+
+    const matched = allItems.filter((item) => {
+      if (filter === 'landscape' && !(item.type === 'node' && item.node.kind === 'landscape')) {
+        return false;
+      }
+      if (filter === 'work' && !(item.type === 'node' && item.node.kind === 'work')) {
+        return false;
+      }
+      if (filter === 'arc' && item.type !== 'arc') return false;
+      if (filter === 'scenario' && item.type !== 'scenario') return false;
+      if (filter === 'isolated' && !(item.type === 'node' && isolatedNodeIds.has(item.id))) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.subtitle.toLowerCase().includes(q) ||
+        item.code.toLowerCase().includes(q) ||
+        item.tag.toLowerCase().includes(q)
+      );
+    });
+
+    if (!q && filter === 'all') {
+      matched.sort((a, b) => Number(isItemActive(b)) - Number(isItemActive(a)));
+    }
+    return matched.slice(0, 20);
+  }, [allItems, filter, query, isolatedNodeIds, selectedNodeId, selectedArcId, activeScenarioIds]);
 
   useEffect(() => {
     if (open) {
@@ -329,8 +343,8 @@ export function SearchOverlay({
                     originY,
                     mode: 'iris-enter',
                     tone: opt.key === 'isolated' ? 'silver' : 'coral',
-                    intensity: 1.45,
-                    durationMs: 840,
+                    intensity: 1.42,
+                    durationMs: 680,
                     refractBlur: true,
                   });
                 }}
@@ -350,6 +364,10 @@ export function SearchOverlay({
               ) : (
                 filtered.map((item, idx) => {
                   const isIso = item.type === 'node' && isolatedNodeIds.has(item.id);
+                  const isSelected =
+                    (item.type === 'node' && selectedNodeId === item.id) ||
+                    (item.type === 'arc' && selectedArcId === item.id) ||
+                    (item.type === 'scenario' && activeScenarioIds.has(item.id));
                   return (
                     <button
                       key={`${item.type}-${item.id}`}
@@ -358,7 +376,7 @@ export function SearchOverlay({
                       aria-selected={idx === activeIndex}
                       className={`ui-list-item ${
                         idx === activeIndex ? 'ui-list-item--active' : ''
-                      }`}
+                      } ${isSelected ? 'ui-list-item--checked' : ''}`}
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => {
                         onSelectItem(item);
@@ -378,8 +396,18 @@ export function SearchOverlay({
                           {item.subtitle}
                         </span>
                       </span>
-                      <span className="search-result-tag">
-                        {isIso ? copy.tagIsolatedShort : item.tag}
+                      <span className="search-result-meta-col">
+                        {isSelected && (
+                          <span
+                            className="search-active-check"
+                            aria-label={copy.searchActiveCheckAria}
+                          >
+                            ✓
+                          </span>
+                        )}
+                        <span className="search-result-tag">
+                          {isIso ? copy.tagIsolatedShort : item.tag}
+                        </span>
                       </span>
                     </button>
                   );

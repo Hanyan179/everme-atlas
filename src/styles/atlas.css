@@ -118,8 +118,8 @@ body,
   isolation: isolate;
   overflow: hidden;
   background: rgba(20, 22, 28, 0.90);
-  backdrop-filter: blur(24px) saturate(130%);
-  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(125%);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
   border: 1px solid rgba(255, 255, 255, 0.052);
 }
 
@@ -130,8 +130,10 @@ body,
   z-index: 7;
   pointer-events: none;
   display: none;
-  background: rgba(238, 241, 246, 0.018);
-  will-change: backdrop-filter, opacity;
+  background: rgba(238, 241, 246, 0.02);
+  backdrop-filter: blur(6.5px) brightness(1.06) saturate(125%);
+  -webkit-backdrop-filter: blur(6.5px) brightness(1.06) saturate(125%);
+  will-change: opacity, mask-image;
 }
 
 .dw-canvas {
@@ -443,7 +445,8 @@ body,
   transition:
     background var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .ui-chip:hover {
@@ -452,6 +455,7 @@ body,
 }
 
 .ui-chip:active {
+  transform: scale(0.97);
   box-shadow: inset 0 0 0 1px rgba(var(--signal-sheen-rgb), 0.24);
 }
 
@@ -572,6 +576,22 @@ body,
   text-overflow: ellipsis;
 }
 
+.search-result-meta-col {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search-active-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--signal-ui);
+}
+
 .search-result-tag {
   flex-shrink: 0;
   font-size: 11px;
@@ -685,6 +705,26 @@ body,
   flex-wrap: wrap;
 }
 
+.scrub-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  border: none;
+  background: rgba(238, 241, 246, 0.12);
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease;
+}
+
+.scrub-clear-btn:hover {
+  background: rgba(var(--signal-ui-rgb), 0.25);
+}
+
 .telemetry-subtitle strong {
   font-weight: 500;
   color: var(--signal-ui);
@@ -724,6 +764,11 @@ body,
 .pinned-strip:hover {
   border-top-color: rgba(var(--signal-ui-rgb), 0.34);
   border-bottom-color: rgba(var(--signal-ui-rgb), 0.24);
+}
+
+.pinned-strip--active {
+  border-top-color: rgba(var(--signal-ui-rgb), 0.34);
+  border-bottom-color: rgba(var(--signal-ui-rgb), 0.38);
 }
 
 .pinned-strip-left {
@@ -790,6 +835,11 @@ body,
 .count-pill--fault {
   background: rgba(238, 241, 246, 0.14);
   color: var(--text-primary);
+}
+
+.count-pill--active {
+  background: rgba(var(--signal-ui-rgb), 0.16);
+  color: var(--signal-ui);
 }
 
 .chevron-icon {
@@ -1034,6 +1084,7 @@ body,
 }
 
 .camera-btn:active {
+  transform: scale(0.97);
   background: var(--state-control-active);
   color: var(--text-primary);
 }
@@ -1056,7 +1107,7 @@ body,
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
 }
 
 .reset-capsule:hover {
@@ -1064,6 +1115,7 @@ body,
 }
 
 .reset-capsule:active {
+  transform: scale(0.97);
   color: #ffffff;
 }
 
@@ -1150,7 +1202,15 @@ body,
   background: var(--state-surface-active);
 }
 
-.network-stat-btn[aria-pressed='false'] {
+.network-stat-btn--solo {
+  background: rgba(var(--signal-ui-rgb), 0.08);
+}
+
+.network-stat-btn--solo .network-stat-label {
+  color: var(--signal-ui);
+}
+
+.network-stat-btn--dimmed {
   opacity: 0.36;
 }
 
@@ -1743,6 +1803,11 @@ body,
   color: var(--signal-ui);
 }
 
+.inspector-metric-val--compact {
+  font-size: 21px;
+  white-space: nowrap;
+}
+
 .inspector-metric-label {
   font-size: 11px;
   color: var(--text-muted);
@@ -1774,9 +1839,10 @@ body,
   cursor: pointer;
   box-shadow: 0 2px 12px rgba(238, 241, 246, 0.14);
   transition:
-    background 380ms var(--ease-out),
-    color 380ms var(--ease-out),
-    box-shadow 380ms var(--ease-out),
+    background 320ms var(--ease-out),
+    color 320ms var(--ease-out),
+    box-shadow 320ms var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
     opacity var(--dur-fast) ease;
 }
 
@@ -1785,6 +1851,7 @@ body,
 }
 
 .cta-primary-pill:active {
+  transform: scale(0.97);
   box-shadow: 0 0 18px rgba(var(--signal-sheen-rgb), 0.35);
 }
 
@@ -1804,9 +1871,10 @@ body,
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
     inset 0 0 0 1px rgba(238, 241, 246, 0.08);
   transition:
-    background 380ms var(--ease-out),
-    color 380ms var(--ease-out),
-    box-shadow 380ms var(--ease-out);
+    background 320ms var(--ease-out),
+    color 320ms var(--ease-out),
+    box-shadow 320ms var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .cta-obsidian-pill:hover {
@@ -1814,6 +1882,7 @@ body,
 }
 
 .cta-obsidian-pill:active {
+  transform: scale(0.97);
   background: rgba(238, 241, 246, 0.17);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.2),
@@ -1850,7 +1919,7 @@ body,
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+  transition: background var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out);
 }
 
 .cta-icon-pill:hover {
@@ -1858,8 +1927,35 @@ body,
 }
 
 .cta-icon-pill:active {
+  transform: scale(0.97);
   background: var(--surface-interactive-active);
   box-shadow: 0 0 14px rgba(var(--signal-ui-rgb), 0.22);
+}
+
+/* Smooth CSS Grid Accordion Collapse */
+.drawer-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 280ms var(--ease-out);
+}
+
+.drawer-collapse--open {
+  grid-template-rows: 1fr;
+}
+
+.drawer-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition:
+    opacity 240ms var(--ease-out),
+    transform 280ms var(--ease-out);
+}
+
+.drawer-collapse--open .drawer-collapse-inner {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 @media (max-width: 960px) {
@@ -1893,7 +1989,9 @@ body,
   .exposed-row,
   .row-click-flash::after,
   .dw-refract-ring,
-  .spin-digit {
+  .spin-digit,
+  .drawer-collapse,
+  .drawer-collapse-inner {
     transition: none !important;
     animation: none !important;
   }

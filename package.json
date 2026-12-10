@@ -1,0 +1,32 @@
+{
+  "name": "everme-atlas",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Interactive 3D obsidian Earth atlas & tactile WebGL2 distortion-wave HUD prototype with ZH/EN bilingual switching and multi-palette themes.",
+  "license": "MIT",
+  "author": "Hansen <1791428864@qq.com>",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "build:geo": "node scripts/build-geo.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/fira-code": "^5.3.0",
+    "@fontsource-variable/tasa-orbiter": "^5.3.0",
+    "react": "^19.2.1",
+    "react-dom": "^19.2.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@types/three": "^0.186.0",
+    "@vitejs/plugin-react": "^4.5.2",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
